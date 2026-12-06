@@ -1,3 +1,4 @@
+import { OFFICIAL } from '../../engine/data';
 // Experimental Outsiders & Minions.
 import type { Card, Seat, StepChoice } from '../../engine/types';
 import type { AbilityRules, Effect, Hint, NightAction, RuleCtx } from '../types';
@@ -448,7 +449,14 @@ function snitchStep(): NightAction {
 // Minions
 
 const BOFFIN_BANNED = ['drunk', 'heretic', 'ogre', 'politician'];
-const boffinPool = (ctx: RuleCtx) => goodNotInPlay(ctx).filter((c) => !BOFFIN_BANNED.includes(c));
+// Any not-in-play good character, on the script or not; script ones first.
+const boffinPool = (ctx: RuleCtx) => {
+  const inPlay = new Set(ctx.game.seats.map((s) => s.character));
+  const offScript = Object.values(OFFICIAL)
+    .filter((c) => (c.team === 'townsfolk' || c.team === 'outsider') && !inPlay.has(c.id) && !ctx.game.script.characters.includes(c.id))
+    .map((c) => c.id);
+  return [...goodNotInPlay(ctx), ...offScript].filter((c) => !BOFFIN_BANNED.includes(c));
+};
 const boffinAbility = (ctx: RuleCtx) => ctx.h.mem<string>(`boffin:ability:${me(ctx).id}`) ?? ctx.h.mem<string>('boffin:ability');
 function boffinEffects(ctx: RuleCtx, ch: string): Effect[] {
   const out: Effect[] = [
