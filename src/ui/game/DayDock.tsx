@@ -128,7 +128,8 @@ export function DayDock({ game }: { game: Game }) {
     setVote({ nominationId: n.id, hands: [], cursor: 0, order });
   };
 
-  if (vote) return <VotePanel game={game} />;
+  // (A vote restored after a reload only counts if its nomination is still open.)
+  if (vote && game.nominations.some((n) => n.id === vote.nominationId && !n.closed)) return <VotePanel game={game} />;
 
   return (
     <div className="dock-scroll">

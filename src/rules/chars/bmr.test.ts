@@ -604,3 +604,38 @@ describe('Execution triggers', () => {
     expect(srcs).toContain('moonchild');
   });
 });
+
+describe('Audit: Exorcist & Godfather', () => {
+  const ex = () => game('bmr', [['Ana', 'po'], ['Ben', 'exorcist'], ['Cat', 'godfather'], ['Dan', 'sailor'], ['Eve', 'fool'], ['Fay', 'spy'], ['Gus', 'gambler']]);
+  it('Exorcist choosing the Demon: Demon is woken and does not act; not the same player twice', () => {
+    let g = toNight(ex(), 2);
+    const step = stepFor(g, 'exorcist');
+    const i = info(g, step, { targets: ids(g, 'Ana') })!;
+    expect(i.headline).toMatch(/Wake Ana/);
+    const o = outcome(g, step, { targets: ids(g, 'Ana') });
+    expect(o.effects.some((e) => e.type === 'memory' && e.key.startsWith('exorcist:night'))).toBe(true);
+    g = resolve(g, step, { targets: ids(g, 'Ana') });
+    g = dawn(g);
+    g = startNight(g);
+    expect(illegal(g, stepFor(g, 'exorcist'), 'Ana')).toBe('Chosen last night');
+  });
+  it('Exorcist choosing a non-Demon does nothing', () => {
+    const g = toNight(ex(), 2);
+    const i = info(g, stepFor(g, 'exorcist'), { targets: ids(g, 'Dan') })!;
+    expect(i.headline).toMatch(/not the Demon/);
+    expect(outcome(g, stepFor(g, 'exorcist'), { targets: ids(g, 'Dan') }).effects.some((e) => e.type === 'memory')).toBe(false);
+  });
+  it('a drunk Exorcist does not stop the Demon, and the headline says not to wake them', () => {
+    let g = game('bmr', [['Ana', 'po'], ['Ben', 'exorcist'], ['Cat', 'godfather'], ['Dan', 'sailor'], ['Eve', 'fool'], ['Fay', 'spy'], ['Gus', 'gambler']]);
+    g = toNight(g, 2);
+    g = applyEffects(g, [{ type: 'reminder', seatId: seat(g, 'Ben').id, source: 'sailor', label: 'Drunk' }]);
+    const step = stepFor(g, 'exorcist');
+    expect(info(g, step, { targets: ids(g, 'Ana') })!.headline).toMatch(/don’t wake/);
+    expect(outcome(g, step, { targets: ids(g, 'Ana') }).effects.some((e) => e.type === 'memory')).toBe(false);
+  });
+  it('Godfather: a Spy may be shown as an extra Outsider (caveat)', () => {
+    const g = toNight(ex(), 1);
+    const cav = info(g, stepFor(g, 'godfather'))!.caveats ?? [];
+    expect(cav.map((h) => h.text).join()).toMatch(/Fay \(Spy\) may register as an Outsider/);
+  });
+});

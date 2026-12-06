@@ -120,6 +120,38 @@ function goodExecutions(ctx: RuleCtx, excludeSeatToday?: string): string[] {
     .map((s) => s.id);
 }
 
+
+// Sage jinx (Leviathan, Riot): with a Sage in play, each night* the Demon
+// chooses an alive good player (different to previous nights). A chosen Sage
+// uses their ability but does not die.
+function sageJinxChoose(source: string) {
+  return {
+    maxPlayersFn: (ctx: RuleCtx) => (ctx.h.inPlay('sage') ? 1 : 0),
+    prompt: 'Sage jinx: which alive good player does the Demon choose?',
+    playerFilter: (ctx: RuleCtx, seat: Seat) => {
+      if (seat.dead) return 'Dead';
+      if (!ctx.h.isGood(seat)) return 'Not good';
+      if (ctx.h.mem<string[]>(`${source}:sagejinx`)?.includes(seat.id)) return 'Chosen before';
+      return null;
+    },
+  };
+}
+function sageJinxHints(ctx: RuleCtx, choice: StepChoice): Hint[] {
+  const s = ctx.h.seatById(choice.targets[0] ?? '');
+  return s?.character === 'sage'
+    ? [{ level: 'info', source: 'sage', text: `${s.name} is the Sage: they don't die, but wake them next to learn the Demon is one of two players.` }]
+    : [];
+}
+function sageJinxResolve(ctx: RuleCtx, choice: StepChoice, source: string): Effect[] {
+  const id = choice.targets[0];
+  if (!id) return [];
+  const before = ctx.h.mem<string[]>(`${source}:sagejinx`) ?? [];
+  const out: Effect[] = [{ type: 'memory', key: `${source}:sagejinx`, value: [...before, id] }];
+  const s = ctx.h.seatById(id);
+  if (s?.character === 'sage') out.push({ type: 'reminder', seatId: id, source, label: 'Chose Sage' });
+  return out;
+}
+
 function leviathanActive(ctx: RuleCtx): boolean {
   return !!ctx.seat && !ctx.seat.dead && !isImpaired(ctx);
 }
@@ -305,9 +337,10 @@ export const rules: AbilityRules[] = [
       return out;
     },
     onVoteClosed: (ctx, n) => {
-      if (n.exile || !ctx.h.holders('legion').some((s) => !s.dead)) return [];
-      // One hint for all Legion seats: only the first alive Legion answers.
-      const lead = ctx.h.holders('legion').find((s) => !s.dead);
+      const working = ctx.h.holders('legion').filter((s) => !s.dead && !ctx.h.isDrunkOrPoisoned(s));
+      if (n.exile || !working.length) return [];
+      // One hint for all Legion seats: only the first working Legion answers.
+      const lead = working[0];
       if (ctx.seat && lead && lead.id !== ctx.seat.id) return [];
       const voters = n.votes.map((id) => ctx.h.seatById(id)).filter((s): s is Seat => !!s);
       if (!voters.length || !voters.every((s) => ctx.h.isEvil(s)) || (n.voteCount ?? n.votes.length) === 0) return [];
@@ -339,16 +372,19 @@ export const rules: AbilityRules[] = [
       resolve: (ctx) => (ctx.seat ? [{ type: 'removeReminder', source: 'leviathan', seatId: ctx.seat.id }, { type: 'reminder', seatId: ctx.seat.id, source: 'leviathan', label: 'Day 1' }] : []),
     },
     otherNight: {
+      choose: sageJinxChoose('leviathan'),
+      hints: (ctx, choice) => sageJinxHints(ctx, choice),
       info: (ctx) =>
         ctx.n <= 5
           ? { headline: `Move the Leviathan to Day ${ctx.n}. You may announce: it is day ${ctx.n}.`, cards: [{ kind: 'custom', text: `THE LEVIATHAN IS IN PLAY. IT IS DAY ${ctx.n}.` }] }
           : { headline: 'Day 5 has ended.' },
-      resolve: (ctx) => {
-        if (!ctx.seat || ctx.n > 5) return [];
+      resolve: (ctx, choice) => {
+        if (!ctx.seat || ctx.n > 5) return sageJinxResolve(ctx, choice, 'leviathan');
         const seatId = ctx.seat.id;
         return [
           ...[1, 2, 3, 4, 5].map((d): Effect => ({ type: 'removeReminder', seatId, source: 'leviathan', label: `Day ${d}` })),
           { type: 'reminder', seatId, source: 'leviathan', label: `Day ${ctx.n}` },
+          ...sageJinxResolve(ctx, choice, 'leviathan'),
         ];
       },
     },
@@ -417,6 +453,7 @@ export const rules: AbilityRules[] = [
         players: 2,
         minPlayers: 1,
         prompt: "Who babysits Lil' Monsta tonight? Then (optional) who dies?",
+        playerFilter: (_ctx, seat, picked) => (picked.length >= 1 && seat.dead ? 'Dead' : null),
       },
       info: (ctx, c) => {
         const t = target(ctx, c);
@@ -439,6 +476,12 @@ export const rules: AbilityRules[] = [
       if (!s || !ctx.h.hasReminder(s, 'lilmonsta', 'Is The Demon')) return [];
       return monstaDeath(ctx, s);
     },
+    onExecute: (ctx, executedId) => {
+      const s = ctx.h.seatById(executedId);
+      if (!s || !ctx.h.hasReminder(s, 'lilmonsta', 'Is The Demon')) return [];
+      if (s.character !== 'vizier' && s.character !== 'psychopath') return [];
+      return [{ level: 'rule', source: s.character, text: `${s.name} (${ctx.h.charName(s.character)}) babysits Lil' Monsta and was executed: they die (jinx), so Lil' Monsta dies and good wins.` }];
+    },
     check: (ctx) => {
       const p = ctx.game.phase;
       if (p.kind !== 'day' && p.kind !== 'night') return [];
@@ -452,9 +495,14 @@ export const rules: AbilityRules[] = [
     },
     evilInfo: (_ctx, step) =>
       step === 'minionInfo'
-        ? [{ level: 'info', text: "Lil' Monsta: there is no Demon player — the Minions learn each other, not THIS IS THE DEMON. They pick the babysitter at Lil' Monsta's step." }]
+        ? [{ level: 'info', text: "Lil' Monsta: skip Minion info — wake all Minions together at Lil' Monsta's step; they pick the babysitter." }]
         : [{ level: 'info', text: "Lil' Monsta: no Demon player to wake — skip Demon info (you may show the bluffs to the Minions)." }],
-    evilInfoWakes: (ctx, step) => (step === 'demonInfo' && !ctx.h.demons().length ? "Lil' Monsta: no Demon player — skip Demon info" : undefined),
+    evilInfoWakes: (ctx, step) =>
+      step === 'minionInfo'
+        ? "Lil' Monsta: skip — the Minions wake together at Lil' Monsta's step"
+        : !ctx.h.demons().length
+          ? "Lil' Monsta: no Demon player — skip Demon info"
+          : undefined,
     tips: [
       "The babysitter 'is the Demon' (registers as the Demon) but keeps their own character and alignment. If they die, Lil' Monsta dies: good wins.",
       "If the babysitter is drunk or poisoned, Lil' Monsta's kill doesn't happen.",
@@ -628,6 +676,8 @@ export const rules: AbilityRules[] = [
         if (lead && ctx.seat && lead.id !== ctx.seat.id) return `Became Riot — handled at ${lead.name}'s step`;
         return true;
       },
+      choose: sageJinxChoose('riot'),
+      hints: (ctx, choice) => sageJinxHints(ctx, choice),
       info: (ctx) => {
         if (ctx.n !== 3) return { headline: `Move the Riot reminder to Day ${ctx.n}. Riot does not kill at night.` };
         const minions = ctx.h.minions();
@@ -637,13 +687,14 @@ export const rules: AbilityRules[] = [
           cards: minions.map((s) => ({ kind: 'youAre' as const, characters: ['riot'], players: [s.id] })),
         };
       },
-      resolve: (ctx) => {
+      resolve: (ctx, choice) => {
         if (!ctx.seat || ctx.n > 3) return [];
         const out: Effect[] = [
           ...[1, 2, 3].map((d): Effect => ({ type: 'removeReminder', seatId: ctx.seat!.id, source: 'riot', label: `Day ${d}` })),
           { type: 'reminder', seatId: ctx.seat.id, source: 'riot', label: `Day ${ctx.n}` },
         ];
         if (ctx.n === 3) for (const m of ctx.h.minions()) out.push({ type: 'setCharacter', seatId: m.id, character: 'riot', keepAlignment: true });
+        out.push(...sageJinxResolve(ctx, choice, 'riot'));
         return out;
       },
     },
@@ -662,10 +713,22 @@ export const rules: AbilityRules[] = [
       todayNumber(ctx) === 3 && ctx.h.holders('riot').some((s) => !s.dead && !ctx.h.isDrunkOrPoisoned(s))
         ? 'Riot: no votes today — every nominee dies, then nominates an alive player'
         : undefined,
-    check: (ctx) =>
-      todayNumber(ctx) === 3 && ctx.h.holders('riot').some((s) => !s.dead)
-        ? [{ level: 'rule', text: 'Day 3 riot: nominations continue until all Riot are dead (good wins) or 2 players are alive (evil wins).' }]
-        : [],
+    check: (ctx) => {
+      if (todayNumber(ctx) !== 3) return [];
+      const riots = ctx.h.holders('riot').filter((s) => !s.dead);
+      if (!riots.length) return [];
+      const out: Hint[] = [{ level: 'rule', text: 'Day 3 riot: nominations continue until all Riot are dead (good wins) or 2 players are alive (evil wins).' }];
+      const mayor = ctx.h.holders('mayor').find((s) => !s.dead && !ctx.h.isDrunkOrPoisoned(s));
+      if (mayor)
+        out.push({
+          level: 'info',
+          source: 'mayor',
+          text: `${mayor.name} (Mayor) may stop the riot (jinx): good wins if only 1 Riot is alive, otherwise evil wins.`,
+          effects: [riots.length === 1 ? { type: 'win', winner: 'good', reason: 'The Mayor stopped the riot with 1 Riot alive' } : { type: 'win', winner: 'evil', reason: 'The Mayor stopped the riot with several Riot alive' }],
+          action: riots.length === 1 ? 'Mayor stops riot: good wins' : 'Mayor stops riot: evil wins',
+        });
+      return out;
+    },
     tips: [
       'Riot never kills at night. On day 3 every nominee dies (no vote) and must nominate an alive player at once.',
       'Mayor jinx: the Mayor may stop the riot — good wins if only 1 Riot is alive then, otherwise evil wins.',

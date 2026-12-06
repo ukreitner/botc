@@ -447,3 +447,22 @@ describe('Butler, Spy, Baron, Drunk, Poisoner', () => {
     expect(labels(g, 'Ben')).toEqual([]);
   });
 });
+
+describe('Audit: Spy & Saint', () => {
+  it('a poisoned Spy gets a false-Grimoire caveat; a sober Spy does not', () => {
+    let g = toNight(game('tb', [['A', 'imp'], ['B', 'poisoner'], ['C', 'spy'], ['D', 'chef'], ['E', 'monk']]), 1);
+    expect(info(g, stepFor(g, 'spy'))!.caveats ?? []).toEqual([]);
+    g = resolve(g, stepFor(g, 'poisoner'), { targets: ids(g, 'C') });
+    const cav = info(g, stepFor(g, 'spy'))!.caveats ?? [];
+    expect(cav.map((h) => h.text).join()).toMatch(/false Grimoire/);
+  });
+  it('Saint: the win hint notes that a protection may save them', () => {
+    const g = toDay(game('bmr', [['A', 'po'], ['B', 'saint'], ['C', 'gambler'], ['D', 'chambermaid'], ['E', 'sailor']]), 1);
+    const plain = executionHints(g, seat(g, 'B').id).find((h) => h.level === 'win')!;
+    expect(plain.text).not.toMatch(/Only if they die/);
+    const teaSaint = game('bmr', [['A', 'po'], ['B', 'saint'], ['C', 'tealady'], ['D', 'chambermaid'], ['E', 'gambler']]);
+    // Tea Lady (C) sits next to Saint B and Chambermaid D: both good, so B can't die.
+    const h = executionHints(toDay(teaSaint, 1), seat(teaSaint, 'B').id).find((x) => x.level === 'win')!;
+    expect(h.text).toMatch(/Only if they die/);
+  });
+});

@@ -287,6 +287,34 @@ describe('Butcher & Deviant', () => {
   });
 });
 
+describe('Judge (fail)', () => {
+  it('a failed execution on a closed vote zeroes the tally', () => {
+    let g = toDay(game(ALL, [...town, ['T', 'judge']]), 1);
+    g = vote(g, 'B', 'D', ['A', 'B', 'C']);
+    const fx = day(g, 'judge', 'judge:rule', 'T').resolve({ yes: false });
+    expect(fx).toContainEqual({ type: 'setVoteCount', nominationId: g.nominations.at(-1)!.id, count: 0 });
+    g = applyEffects(g, fx);
+    expect(onTheBlock(g, 1)).toBeNull();
+  });
+  it('a fail ruled before the vote still zeroes the tally when it closes', () => {
+    let g = toDay(game(ALL, [...town, ['T', 'judge']]), 1);
+    g = nominate(g, seat(g, 'B').id, seat(g, 'D').id);
+    g = applyEffects(g, day(g, 'judge', 'judge:rule', 'T').resolve({ yes: false }));
+    g = closeVote(g, g.nominations.at(-1)!.id, ids(g, 'A', 'B', 'C'));
+    expect(closed(g).find((h) => h.action === 'Tally is 0')).toBeTruthy();
+  });
+});
+
+describe('Harlot (impaired)', () => {
+  it('a poisoned Harlot kills nobody', () => {
+    let g = toNight(game(ALL, [...town, ['T', 'harlot']]), 2);
+    g = update(g, (d) => d.seats[5].reminders.push({ id: 'x', source: 'poisoner', label: 'Poisoned' }));
+    const h = hints(g, stepFor(g, 'harlot'), { targets: ids(g, 'B'), yes: true });
+    expect(h.some((x) => x.effects?.length)).toBe(false);
+    expect(texts(h)).toMatch(/drunk or poisoned/);
+  });
+});
+
 describe('Harlot', () => {
   it('learns the character if they agree; may both die; never with the Demon', () => {
     const g = toNight(game(ALL, [...town, ['T', 'harlot']]), 2);

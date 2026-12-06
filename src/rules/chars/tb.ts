@@ -270,7 +270,12 @@ const butlerNight = {
 const spyNight = {
   wake: (ctx: RuleCtx): true | string =>
     ctx.h.seats().some((s) => s.character === 'poppygrower' && !s.dead && !ctx.h.isDrunkOrPoisoned(s)) ? 'Poppy Grower has their ability (jinx)' : true,
-  info: (): InfoResult => ({ headline: 'Show the Grimoire', detail: 'Let the Spy look as long as they need.' }),
+  info: (ctx: RuleCtx): InfoResult => ({
+    headline: 'Show the Grimoire',
+    detail: 'Let the Spy look as long as they need.',
+    // A drunk or poisoned Spy may be shown a false Grimoire (like any information ability).
+    caveats: isImpaired(ctx) ? [{ level: 'warn', text: `${ctx.seat?.name ?? 'The Spy'} is drunk or poisoned: you may show a false Grimoire (wrong tokens or reminders).` }] : [],
+  }),
   hints: (ctx: RuleCtx): Hint[] =>
     ctx.h.inPlay('magician') ? [{ level: 'rule', source: 'magician', text: 'Magician jinx: remove the Demon and Magician tokens before showing the Grimoire.' }] : [],
 };
@@ -553,10 +558,11 @@ export const rules: AbilityRules[] = [
       if (!me || executedId !== me.id) return [];
       if (isImpaired(ctx)) return [{ level: 'info', text: `${me.name} (Saint) is drunk or poisoned: the game goes on.` }];
       const winner = me.alignment === 'good' ? 'evil' : 'good';
+      const saved = protections(ctx, me, 'execution', 'execution').some((p) => p.level === 'warn');
       return [
         {
           level: 'win',
-          text: `${me.name} is the Saint and was executed: ${winner} wins.`,
+          text: `${me.name} is the Saint and was executed: ${winner} wins.${saved ? ' (Only if they die: a protection below may save them, and then the game goes on.)' : ''}`,
           effects: [{ type: 'win', winner, reason: 'The Saint was executed' }],
           action: `${winner === 'good' ? 'Good' : 'Evil'} wins`,
         },

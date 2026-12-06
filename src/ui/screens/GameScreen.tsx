@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Menu, Moon, Redo2, Sun, Undo2, Trophy, ScrollText } from 'lucide-react';
 import { useApp, useGame } from '../../store';
 import { phaseLabel, voteThreshold } from '../../engine/game';
@@ -27,10 +27,15 @@ export function GameScreen() {
   const { pick, vote, togglePick, openSeat, seatSheet, setVote } = useGameUI();
   const [menu, setMenu] = useState(false);
   const dockOpen = useGameUI((s) => s.dockOpen);
-  // Clear transient modes when the phase changes.
+  // Clear transient modes when the phase changes (not on mount: a vote in
+  // progress is restored after a reload).
+  const phaseKey = `${game.id}:${game.phase.kind}`;
+  const lastPhase = useRef(phaseKey);
   useEffect(() => {
+    if (lastPhase.current === phaseKey) return;
+    lastPhase.current = phaseKey;
     useGameUI.setState({ pick: null, vote: null });
-  }, [game.phase.kind, game.id]);
+  }, [phaseKey]);
 
   const actingSeat = useGameUI((s) => (game.phase.kind === 'night' ? s.acting : null));
 

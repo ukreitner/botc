@@ -11,6 +11,7 @@ import {
   notSelf,
   numberInfo,
   proposeDeath,
+  protections,
   target,
   yesNoInfo,
 } from '../common';
@@ -201,19 +202,30 @@ function changedCaveat(ctx: RuleCtx, changed: Set<string>, what: string): Hint[]
     : [];
 }
 
+/** Replace the holder's nightly answer token (Flowergirl / Town Crier) with tonight's. */
+function answerToken(ctx: RuleCtx, source: string, yes: boolean, yesLabel: string, noLabel: string): Effect[] {
+  const self = me(ctx);
+  return [
+    { type: 'removeReminder', seatId: self.id, source, label: yesLabel },
+    { type: 'removeReminder', seatId: self.id, source, label: noLabel },
+    { type: 'reminder', seatId: self.id, source, label: yes ? yesLabel : noLabel },
+  ];
+}
+
 function flowergirl(ctx: RuleCtx): InfoResult {
   const day = ctx.n - 1;
   const changed = changedTonight(ctx);
   const demons = new Set(ctx.h.demons().filter((s) => !changed.has(s.id)).map((s) => s.id));
   const voted = nominationsOn(ctx, day).filter((n) => n.votes.some((v) => demons.has(v)));
   const names = [...new Set(voted.flatMap((n) => n.votes.filter((v) => demons.has(v))))].map((id) => ctx.h.name(id));
-  return yesNoInfo(
+  const res = yesNoInfo(
     voted.length > 0,
     voted.length
       ? `${names.join(' & ')} (Demon) voted on day ${day}: for ${voted.map((n) => ctx.h.name(n.nominee)).join(', ')}.`
       : `The Demon did not vote on any nomination on day ${day}.`,
     [...caveats(ctx), ...changedCaveat(ctx, changed, 'the Demon')],
   );
+  return { ...res, effects: answerToken(ctx, 'flowergirl', voted.length > 0, 'Demon Voted', 'Demon Not Voted') };
 }
 
 function townCrier(ctx: RuleCtx): InfoResult {
@@ -221,13 +233,14 @@ function townCrier(ctx: RuleCtx): InfoResult {
   const changed = changedTonight(ctx);
   const minions = new Set(ctx.h.minions().filter((s) => !changed.has(s.id)).map((s) => s.id));
   const noms = nominationsOn(ctx, day).filter((n) => minions.has(n.nominator));
-  return yesNoInfo(
+  const res = yesNoInfo(
     noms.length > 0,
     noms.length
       ? `${noms.map((n) => `${ctx.h.name(n.nominator)} nominated ${ctx.h.name(n.nominee)}`).join('; ')} (day ${day}).`
       : `No Minion nominated on day ${day}.`,
     [...caveats(ctx), ...changedCaveat(ctx, changed, 'a Minion')],
   );
+  return { ...res, effects: answerToken(ctx, 'towncrier', noms.length > 0, 'Minion Nominated', 'Minions Not Nominated') };
 }
 
 function oracle(ctx: RuleCtx): InfoResult {
@@ -614,6 +627,7 @@ export const rules: AbilityRules[] = [
         available: (ctx) => {
           const d = dayOnly(ctx);
           if (d !== true) return d;
+          if (me(ctx).dead) return 'Dead';
           return ctx.h.mem(`savant:day${ctx.n}:${ctx.seat?.id}`) ? 'Already visited today' : true;
         },
         resolve: (ctx, c) => [
@@ -637,6 +651,7 @@ export const rules: AbilityRules[] = [
         available: (ctx) => {
           const d = dayOnly(ctx);
           if (d !== true) return d;
+          if (me(ctx).dead) return 'Dead';
           return ctx.h.mem(memKey(ctx, 'used')) ? 'Already used' : true;
         },
         resolve: (ctx, c) => [
@@ -719,9 +734,13 @@ export const rules: AbilityRules[] = [
     id: 'sage',
     worksWhenDead: true,
     otherNight: {
-      wake: (ctx) => (demonKiller(ctx) ? true : 'Not killed by the Demon tonight'),
+      wake: (ctx) => (demonKiller(ctx) || sageJinxChosen(ctx) ? true : 'Not killed by the Demon tonight'),
       info: (ctx) => sageInfo(ctx),
-      resolve: (ctx) => [{ type: 'reminder', seatId: me(ctx).id, source: 'sage', label: 'Woke' }],
+      resolve: (ctx) => [
+        { type: 'reminder', seatId: me(ctx).id, source: 'sage', label: 'Woke' },
+        // Leviathan/Riot jinx: the Sage used their ability; they don't die.
+        ...(['leviathan', 'riot'] as const).map((source): Effect => ({ type: 'removeReminder', seatId: me(ctx).id, source, label: 'Chose Sage' })),
+      ],
     },
     tips: ['Pit-Hag “arbitrary” deaths are not Demon kills — the Sage does not wake.'],
   },
@@ -734,6 +753,7 @@ export const rules: AbilityRules[] = [
         available: (ctx) => {
           const d = dayOnly(ctx);
           if (d !== true) return d;
+          if (me(ctx).dead) return 'Dead';
           if (ctx.h.mem(memKey(ctx, 'guesses'))) return 'Already juggled';
           const first = ctx.h.mem<number>(`juggler:firstday:${ctx.seat?.id}`) ?? 1;
           return ctx.n === first ? true : 'Only on the Juggler’s first day';
@@ -858,9 +878,17 @@ export const rules: AbilityRules[] = [
           if (mis) out.push({ level: 'info', source: t.character!, text: `${t.name}: ${mis}` });
           if (!ctx.h.isEvil(t)) return [...out, { level: 'info', text: `${t.name} is good — the game goes on.` }];
           if (isImpaired(ctx)) return [...out, ...impairedHint(ctx, 'the game goes on')];
+          // "Your team loses": an (evil) Klutz's own team is evil.
+          const klutzEvil = ctx.h.isEvil(me(ctx));
+          const winner = klutzEvil ? 'good' : 'evil';
           return [
             ...out,
-            { level: 'win', text: `${t.name} is evil — the Klutz’s team (good) loses.`, effects: [{ type: 'win', winner: 'evil', reason: 'The Klutz chose an evil player' }], action: 'Evil wins' },
+            {
+              level: 'win',
+              text: `${t.name} is evil — the Klutz’s team (${klutzEvil ? 'evil' : 'good'}) loses.`,
+              effects: [{ type: 'win', winner, reason: 'The Klutz chose an evil player' }],
+              action: `${klutzEvil ? 'Good' : 'Evil'} wins`,
+            },
           ];
         },
       },
@@ -984,6 +1012,7 @@ export const rules: AbilityRules[] = [
         return [{ level: 'info', text: `${s.name} is Cursed, but the Witch has no ability now — nothing happens.` }];
       return [
         { level: 'rule', text: `${s.name} is Cursed and nominated — they die. The nomination still goes ahead.`, effects: [{ type: 'kill', seatId: s.id, cause: 'day', by: 'witch' }], action: `${s.name} dies` },
+        ...protections(ctx, s, 'day', 'witch'),
       ];
     },
     check: (ctx) =>
@@ -1126,6 +1155,12 @@ function demonKiller(ctx: RuleCtx): string | null {
   if (pending) return pending.cause === 'demon' && isDemon(pending.by) ? pending.by : null;
   const d = ctx.game.deaths.find((x) => x.seatId === s.id && x.phase === 'night' && x.n === ctx.n);
   return d && d.cause === 'demon' && isDemon(d.by) ? d.by! : null;
+}
+
+/** Leviathan/Riot jinx: the Demon chose the Sage tonight. */
+function sageJinxChosen(ctx: RuleCtx): boolean {
+  const self = me(ctx);
+  return self.reminders.some((r) => (r.source === 'leviathan' || r.source === 'riot') && r.label === 'Chose Sage');
 }
 
 function sageInfo(ctx: RuleCtx): InfoResult | null {

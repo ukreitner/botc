@@ -195,7 +195,7 @@ describe("Lil' Monsta (seatless token)", () => {
   it('Demon info is skipped on the night sheet', () => {
     const g = toNight(base(), 1);
     expect(steps(g).find((x) => x.id === 'DEMON_INFO')!.wakes).toMatch(/Lil' Monsta/);
-    expect(steps(g).find((x) => x.id === 'MINION_INFO')!.wakes).toBe(true);
+    expect(steps(g).find((x) => x.id === 'MINION_INFO')!.wakes).toMatch(/Lil' Monsta/);
   });
 
   it('respects the shared Demon no-kill (Princess / Lycanthrope)', () => {
@@ -285,7 +285,33 @@ describe('Ojo', () => {
   });
 });
 
+describe("Lil' Monsta jinxes", () => {
+  it('an executed Vizier babysitter dies (hint); victim must be alive', () => {
+    let g = toNight(update(game(ALL, [['A', 'vizier'], ['B', 'scarletwoman'], ['C', 'empath'], ['D', 'chef'], ['E', 'monk'], ['F', 'mayor'], ['G', 'saint', { dead: true }]]), (d) => { d.fabled.push('lilmonsta'); }), 1);
+    g = resolve(g, stepFor(g, 'lilmonsta'), { targets: ids(g, 'A') });
+    g = toNight(dawn(g), 2);
+    expect(illegal(g, stepFor(g, 'lilmonsta'), 'G', ['A'])).toBe('Dead');
+    expect(texts(executionHints(g, seat(g, 'A').id))).toMatch(/Vizier\) babysits Lil' Monsta and was executed/);
+  });
+});
+
+describe('Legion (impaired)', () => {
+  it('a poisoned Legion does not zero an all-evil vote', () => {
+    let g = toDay(game(ALL, [['A', 'legion'], ['B', 'legion'], ['C', 'chef'], ['D', 'empath'], ['E', 'monk']]), 1);
+    g = update(g, (d) => d.seats.slice(0, 2).forEach((s) => s.reminders.push({ id: 'p' + s.id, source: 'poisoner', label: 'Poisoned' })));
+    g = nominate(g, seat(g, 'A').id, seat(g, 'C').id);
+    g = closeVote(g, g.nominations[0].id, ids(g, 'A', 'B'));
+    expect(voteClosedHints(g, g.nominations[0].id)).toEqual([]);
+  });
+});
+
 describe('Riot', () => {
+  it('Mayor jinx: offers the outcome of stopping the riot', () => {
+    const g = toDay(game(ALL, [['A', 'riot'], ['B', 'riot'], ['C', 'mayor'], ['D', 'empath'], ['E', 'monk']]), 3);
+    const h = standingHints(g).find((x) => x.source === 'mayor');
+    expect(h?.effects?.[0]).toMatchObject({ type: 'win', winner: 'evil' });
+  });
+
   it('Minions become Riot on night 3; on day 3 nominees die', () => {
     let g = toNight(game(ALL, [['A', 'riot'], ['B', 'poisoner'], ['C', 'chef'], ['D', 'empath'], ['E', 'monk']]), 2);
     g = resolve(g, stepFor(g, 'riot'));

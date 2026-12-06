@@ -246,12 +246,14 @@ const exorcistNight: NightAction = {
     const t = target(ctx, c);
     if (!t) return null;
     if (ctx.h.team(t) !== 'demon') return { headline: `${t.name} is not the Demon — nothing happens`, caveats: misregCaveat(ctx, t, 'Demon') };
+    if (isImpaired(ctx))
+      return { headline: `${t.name} is the Demon, but the Exorcist is drunk or poisoned: don’t wake them`, detail: 'Nothing happens; the Demon acts as normal.', caveats: [impairedHint(ctx, 'the Demon learns nothing and acts as normal.')] };
     const card: Card = { kind: 'thisCharacterSelectedYou', characters: ['exorcist'], players: [me(ctx).id] };
     return {
       headline: `Wake ${t.name} (${ctx.h.charName(t.character)}): show the Exorcist token, point at ${me(ctx).name}`,
       detail: 'The Demon does not act tonight.',
       cards: [card],
-      caveats: isImpaired(ctx) ? [impairedHint(ctx, 'the Demon learns nothing and acts as normal.')] : [],
+      caveats: [],
     };
   },
   resolve: (ctx, c) => {
@@ -1011,6 +1013,8 @@ export const rules: AbilityRules[] = [
         const outs = ctx.game.seats.filter((s) => ctx.h.team(s) === 'outsider');
         const chars = [...new Set(outs.map((s) => s.character!))];
         const cav = caveats(ctx);
+        const spy = ctx.game.seats.find((s) => s.character === 'spy');
+        if (spy) cav.push({ level: 'info', source: 'spy', text: `${spy.name} (Spy) may register as an Outsider: you may include one extra Outsider token.` });
         if (!chars.length) return { headline: 'No Outsiders in play — show no tokens', cards: [{ kind: 'number', number: 0 }], caveats: cav };
         return {
           headline: `Show ${chars.map((c) => ctx.h.charName(c)).join(', ')}`,

@@ -4,6 +4,7 @@
 // rather than automation.
 import type { Card, DeathCause, Seat, StepChoice } from '../../engine/types';
 import { OFFICIAL, jinxesAmong } from '../../engine/data';
+import { voteCount } from '../../engine/game';
 import type { AbilityRules, DayAction, Effect, Hint, RuleCtx } from '../types';
 import { aliveOnly, choosePlayers, demonNoKillKey, protections } from '../common';
 
@@ -363,7 +364,7 @@ const fibbin: AbilityRules = {
   ],
   tips: [
     'Once per game you may give ONE good player false info from any ability — even if sober and healthy.',
-    'Record it when used (No Ability on the Fibbin) so you do not do it twice.',
+    'Tap "Fibbin: used" when you do it, so you remember it is spent.',
   ],
 };
 
@@ -382,7 +383,7 @@ const fiddler: AbilityRules = {
         minPlayers: 2,
         prompt: 'Which Demon calls the Fiddler — and which opposing player do they choose?',
         playerFilter: (ctx, s, picked) => {
-          if (picked.length === 0) return ctx.h.team(s) === 'demon' ? null : 'Not the Demon';
+          if (picked.length === 0) return s.dead ? 'Dead' : ctx.h.team(s) === 'demon' ? null : 'Not the Demon';
           return s.alignment !== picked[0].alignment ? null : 'Same alignment as the Demon';
         },
       },
@@ -468,6 +469,12 @@ const revolutionary: AbilityRules = {
         { type: 'memory', key: 'revolutionary:used', value: ctx.n },
         ...c.targets.map((seatId) => ({ type: 'reminder', seatId, source: 'revolutionary', label: 'Register Falsely?' }) as Effect),
       ],
+      hints: (ctx, c) => {
+        const s = seatsOf(ctx, c)[0];
+        return s
+          ? [{ level: 'info', text: `${s.name} may now register as ${s.alignment === 'good' ? 'evil' : 'good'} (and as a ${s.alignment === 'good' ? 'Minion or Demon' : 'Townsfolk or Outsider'}) for any ability — you decide when it matters.` }]
+          : [];
+      },
     },
   ],
   tips: [
@@ -502,6 +509,17 @@ const spiritofivory: AbilityRules = {
   id: 'spiritofivory',
   check: (ctx) => {
     if (!inGame(ctx)) return [];
+    if (ctx.game.phase.kind === 'night' && ctx.n === 1 && ctx.h.mem<number>('spiritofivory:baseline') === undefined) {
+      const start = townsfolkSeats(ctx).filter((s) => ctx.h.isEvil(s)).length;
+      return [
+        {
+          level: 'info',
+          text: `Spirit of Ivory: record the starting evil count (${start}) — only 1 more evil player may ever be added.`,
+          effects: [{ type: 'memory', key: 'spiritofivory:baseline', value: start }],
+          action: `Record ${start} starting evil`,
+        },
+      ];
+    }
     const { extra, converts } = ivoryState(ctx);
     if (extra > 1)
       return [
@@ -638,6 +656,18 @@ const godofug: AbilityRules = {
       ],
     },
   ],
+  onVoteClosed: (ctx, n) => {
+    const hat = ctx.h.withReminder('godofug', 'Hat').filter((s) => n.votes.includes(s.id));
+    if (!hat.length || voteCount(n) > n.votes.length) return [];
+    return [
+      {
+        level: 'rule',
+        text: `God of Ug: ${names(hat)} voted while wearing the Ug hat — their vote counts twice.`,
+        effects: [{ type: 'setVoteCount', nominationId: n.id, count: n.votes.length + hat.length }],
+        action: `Tally ${n.votes.length + hat.length}`,
+      },
+    ];
+  },
   onNominate: (ctx) => {
     const hat = ctx.h.withReminder('godofug', 'Hat');
     return hat.length ? [{ level: 'info', text: `God of Ug: ${names(hat)} wears the Ug hat — their vote counts twice.` }] : [];
@@ -658,7 +688,7 @@ const hindu: AbilityRules = {
     const idx = order.includes(deadId) ? order.indexOf(deadId) : order.length;
     if (idx >= 4) return [];
     const s = ctx.h.seatById(deadId);
-    if (!s) return [];
+    if (!s || ctx.h.mem(`hindu:reincarnated:${deadId}`)) return [];
     return [
       {
         level: 'rule',
@@ -676,17 +706,18 @@ const hindu: AbilityRules = {
         minPlayers: 1,
         characters: 1,
         prompt: 'Who is reincarnated, and as which Traveller?',
-        playerFilter: (ctx, s) => (hinduDeathOrder(ctx).slice(0, 4).includes(s.id) ? null : 'Not one of the first 4 deaths'),
+        playerFilter: (ctx, s) => (!s.dead ? 'Not dead' : used(ctx, `hindu:reincarnated:${s.id}`) ? 'Already reincarnated' : hinduDeathOrder(ctx).slice(0, 4).includes(s.id) ? null : 'Not one of the first 4 deaths'),
         characterPool: (ctx) => {
           const used = new Set(ctx.game.seats.map((s) => s.character));
           return Object.values(OFFICIAL).filter((c) => c.team === 'traveller' && !used.has(c.id)).map((c) => c.id);
         },
       },
-      resolve: (_ctx, c) => {
+      resolve: (ctx, c) => {
         const [seatId] = c.targets;
         const [character] = c.characters;
         if (!seatId || !character) return [];
         return [
+          { type: 'memory', key: `hindu:reincarnated:${seatId}`, value: ctx.n },
           { type: 'revive', seatId },
           { type: 'setCharacter', seatId, character, keepAlignment: true },
         ];

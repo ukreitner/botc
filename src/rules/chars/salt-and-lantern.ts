@@ -815,7 +815,10 @@ function sirenOutcome(ctx: RuleCtx, c: StepChoice): { effects: Effect[]; hints: 
       ],
     };
   }
-  return proposeDeath(ctx, t, 'demon');
+  const r = proposeDeath(ctx, t, 'demon');
+  if (t.character === 'spy' && !sirenSung(ctx))
+    r.hints.unshift({ level: 'info', source: 'spy', text: `${t.name} is the Spy — may register as an Outsider: you may convert them instead of killing (your call).` });
+  return r;
 }
 
 /** Cards the converted Outsider sees (recorded for the Smuggler via shownTo). */

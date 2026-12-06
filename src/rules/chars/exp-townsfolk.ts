@@ -164,7 +164,9 @@ function engineerPlan(ctx: RuleCtx, chosen: string[]): { changes: { seat: Seat; 
   const teams = chosen.map((c) => ctx.char(c)?.team);
   if (teams.every((t) => t === 'demon')) {
     if (chosen.length !== 1) return { changes: [], error: 'Choose exactly 1 Demon.' };
-    return { changes: ctx.h.demons().filter((s) => s.character !== chosen[0]).map((seat) => ({ seat, to: chosen[0] })) };
+    // Legion jinx: if Legion is created, every evil player becomes Legion.
+    const who = chosen[0] === 'legion' ? ctx.game.seats.filter((s) => ctx.h.team(s) === 'demon' || ctx.h.team(s) === 'minion') : ctx.h.demons();
+    return { changes: who.filter((s) => s.character !== chosen[0]).map((seat) => ({ seat, to: chosen[0] })) };
   }
   if (teams.every((t) => t === 'minion')) {
     const minions = ctx.h.minions();
@@ -179,7 +181,8 @@ function engineerPlan(ctx: RuleCtx, chosen: string[]): { changes: { seat: Seat; 
 
 function engineerNight(): NightAction {
   return {
-    wake: oncePerGame,
+    // Legion jinx: with Legion in play the Engineer starts knowing this but has no ability.
+    wake: (ctx) => (ctx.h.inPlay('legion') ? (ctx.isFirstNight ? true : 'Legion is in play: the Engineer has no ability') : oncePerGame(ctx)),
     choose: {
       characters: 4,
       characterPool: (ctx) => [...ctx.h.scriptCharacters('minion'), ...ctx.h.scriptCharacters('demon')],
@@ -187,6 +190,12 @@ function engineerNight(): NightAction {
       prompt: 'Which Minions or which Demon does the Engineer choose?',
     },
     info: (ctx, c) => {
+      if (ctx.h.inPlay('legion'))
+        return {
+          headline: 'Show the Legion token — Legion is in play',
+          detail: 'Legion jinx: the Engineer starts knowing this but has no ability.',
+          cards: [{ kind: 'characters', characters: ['legion'] }],
+        };
       if (!c.yes) return null;
       if (isImpaired(ctx)) return { headline: 'Nothing changes — the use is spent', caveats: infoCaveats(ctx) };
       const plan = engineerPlan(ctx, c.characters);
@@ -198,7 +207,7 @@ function engineerNight(): NightAction {
       };
     },
     resolve: (ctx, c) => {
-      if (!c.yes) return [];
+      if (!c.yes || ctx.h.inPlay('legion')) return [];
       const out = spend(ctx);
       if (isImpaired(ctx)) return out;
       const plan = engineerPlan(ctx, c.characters);
@@ -207,13 +216,14 @@ function engineerNight(): NightAction {
       return out;
     },
     hints: (ctx, c) => {
+      if (ctx.h.inPlay('legion')) return [{ level: 'rule', source: 'legion', text: 'Legion jinx: Legion is in play, so the Engineer only learns this — no ability.' }];
       if (!c.yes) return [];
       const out: Hint[] = [];
       if (isImpaired(ctx)) out.push({ level: 'warn', text: 'The Engineer is drunk or poisoned: nothing changes, but the ability is used up.' });
       const plan = engineerPlan(ctx, c.characters);
       if (plan.error) out.push({ level: 'rule', text: plan.error });
-      if (c.characters.includes('legion') || ctx.h.inPlay('legion'))
-        out.push({ level: 'rule', source: 'legion', text: 'Legion jinx: if Legion is created, all evil players become Legion.' });
+      if (c.characters.includes('legion'))
+        out.push({ level: 'rule', source: 'legion', text: 'Legion jinx: Legion is created, so ALL evil players become Legion (shown above).' });
       return out;
     },
   };
@@ -382,6 +392,7 @@ export const rules: AbilityRules[] = [
         hints: (ctx, c) => {
           if (!c.targets.length) return [];
           const out: Hint[] = [];
+          if (ctx.h.inPlay('vizier')) out.push({ level: 'rule', source: 'vizier', text: 'Vizier jinx: never declare that the Vizier is in play, even if the guess names them.' });
           const ok = alsaahirCorrect(ctx, c);
           const d = ctx.h.demons().length;
           out.push({
@@ -508,6 +519,7 @@ export const rules: AbilityRules[] = [
       const s = me(ctx);
       if (!ctx.h.hasReminder(s, 'banshee', 'Has Ability')) return [];
       const out: Hint[] = [{ level: 'info', text: `${s.name} (Banshee) may nominate twice per day and vote twice per nomination.` }];
+      if (isImpaired(ctx)) out.push({ level: 'warn', text: `${s.name} (Banshee) is drunk or poisoned right now: no double nominations or votes.` });
       if (s.dead && !s.ghostVote)
         out.push({ level: 'info', text: `${s.name} (Banshee) still votes while dead.`, effects: [{ type: 'ghostVote', seatId: s.id, has: true }], action: 'Restore vote' });
       return out;
@@ -747,6 +759,7 @@ export const rules: AbilityRules[] = [
         return {
           headline: `Wake ${list(d)} (Demon): THIS PLAYER IS the King, point to ${me(ctx).name}`,
           cards: [{ kind: 'thisPlayerIs', characters: ['king'], players: [me(ctx).id] }],
+          caveats: isImpaired(ctx) ? [{ level: 'warn', text: `${me(ctx).name} (King) is drunk or poisoned: the Demon may not learn who the King is — you may skip or point elsewhere.` }] : [],
         };
       },
     },
@@ -827,6 +840,8 @@ export const rules: AbilityRules[] = [
     evilInfo: (ctx, step) => {
       const s = me(ctx);
       if (s.dead || isImpaired(ctx)) return [];
+      if (ctx.h.inPlay('vizier'))
+        return [{ level: 'rule', source: 'vizier', text: `Vizier jinx: the Magician (${s.name}) has no ability while the Vizier is in play — do NOT point to them.` }];
       const out: Hint[] = [];
       if (step === 'minionInfo') out.push({ level: 'rule', text: `Magician: point to ${s.name} AND the Demon (${list(ctx.h.demons())}), in any order.` });
       else {
@@ -836,7 +851,10 @@ export const rules: AbilityRules[] = [
       }
       return out;
     },
-    tips: ['If a Poppy Grower reveal happens mid-game, apply the Magician to it too.'],
+    tips: [
+      'If a Poppy Grower reveal happens mid-game, apply the Magician to it too.',
+      'Jinx: when the Spy or Widow sees the Grimoire, remove the Demon and Magician tokens.',
+    ],
   },
 
   // --- Nightwatchman --------------------------------------------------------
@@ -939,15 +957,19 @@ export const rules: AbilityRules[] = [
         return diedTodayOrTonight(ctx, me(ctx)) ? true : 'Didn’t die today or tonight';
       },
       info: (ctx) => {
-        const d = ctx.h.demons();
-        const m = [...ctx.h.minions(), ...ctx.game.seats.filter((s) => s.character === 'magician' && !s.dead)];
+        const mags = ctx.game.seats.filter((s) => s.character === 'magician' && !s.dead && !drunkOrPoisoned(ctx, s));
+        const d = [...ctx.h.demons(), ...mags];
+        const m = [...ctx.h.minions(), ...mags];
         return {
           headline: `Minions: THIS IS THE DEMON → ${list(d)}. Demon: THESE ARE YOUR MINIONS → ${list(m)}`,
+          detail: mags.length ? `Magician ${list(mags)}: appears as a Demon to the Minions and a Minion to the Demon — point in any order.` : undefined,
           cards: [
             { kind: 'thisIsTheDemon', players: d.map((s) => s.id) },
             { kind: 'theseAreYourMinions', players: m.map((s) => s.id) },
           ],
-          caveats: [{ level: 'info', text: 'If the Poppy Grower was drunk or poisoned when they died, skip this: evil learns nothing.' }],
+          caveats: [
+            { level: isImpaired(ctx) ? 'warn' : 'info', text: 'If the Poppy Grower was drunk or poisoned when they died, skip this: evil learns nothing.' },
+          ],
         };
       },
       resolve: (ctx) => [

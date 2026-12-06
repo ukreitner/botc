@@ -5,6 +5,7 @@ import { execute, kill, nominate, update } from '../../engine/game';
 import { protections } from '../common';
 import type { Game, StepChoice } from '../../engine/types';
 import { makeCtx } from '../ctx';
+import { checkBag } from '../../engine/setup';
 import { rulesFor } from '../registry';
 import type { DayAction, Hint } from '../types';
 
@@ -366,5 +367,69 @@ describe('fabled standing checks & triggers', () => {
   it('every fabled & loric character has rules with tips', () => {
     const all = 'angel buddhist deusexfiasco djinn doomsayer duchess ferryman fibbin fiddler hellslibrarian revolutionary sentinel spiritofivory toymaker bigwig bootlegger gardener godofug hindu knaves pope stormcatcher tor ventriloquist zenomancer'.split(' ');
     for (const id of all) expect(rulesFor(id)?.tips?.length, id).toBeGreaterThan(0);
+  });
+});
+
+describe('fabled audit additions', () => {
+  it('Fiddler: only a living Demon may call it', () => {
+    let g = toDay(mk(['fiddler']), 1);
+    g = update(g, (d) => { seat(d, 'Ana').dead = true; });
+    expect(legal(g, day('fiddler'), 'fiddler', 'Ana')).toBe('Dead');
+  });
+
+  it('Hindu: only dead, not-yet-reincarnated players; a reincarnated death is not offered again', () => {
+    let g = toDay(mk(['hindu']), 1);
+    const a = day('hindu');
+    expect(legal(g, a, 'hindu', 'Cat')).toBe('Not dead');
+    g = execute(g, seat(g, 'Cat').id);
+    expect(legal(g, a, 'hindu', 'Cat')).toBeNull();
+    g = applyEffects(g, a.resolve(ctx(g, 'hindu'), ch({ targets: ids(g, 'Cat'), characters: ['thief'] })));
+    g = update(g, (d) => kill(d, seat(d, 'Cat').id, 'day'));
+    expect(rulesFor('hindu')!.onDeath!(ctx(g, 'hindu'), seat(g, 'Cat').id, 'day')).toEqual([]);
+  });
+
+  it('God of Ug: a hat wearer who voted counts twice at vote close', () => {
+    let g = toDay(mk(['godofug']), 1);
+    g = applyEffects(g, day('godofug').resolve(ctx(g, 'godofug'), ch({ targets: ids(g, 'Dan') })));
+    g = nominate(g, seat(g, 'Gus').id, seat(g, 'Ben').id);
+    const n = { ...g.nominations[0], votes: ids(g, 'Dan', 'Eve'), closed: true };
+    const hs = rulesFor('godofug')!.onVoteClosed!(ctx(g, 'godofug'), n);
+    expect(hs[0].effects).toEqual([{ type: 'setVoteCount', nominationId: n.id, count: 3 }]);
+    expect(rulesFor('godofug')!.onVoteClosed!(ctx(g, 'godofug'), { ...n, voteCount: 3 })).toEqual([]);
+    expect(rulesFor('godofug')!.onVoteClosed!(ctx(g, 'godofug'), { ...n, votes: ids(g, 'Eve') })).toEqual([]);
+  });
+
+  it('Spirit of Ivory: records the starting evil count on night 1', () => {
+    const g = toNight(mk(['spiritofivory']), 1);
+    const hs = rulesFor('spiritofivory')!.check!(ctx(g, 'spiritofivory'));
+    expect(hs[0].effects).toEqual([{ type: 'memory', key: 'spiritofivory:baseline', value: 2 }]);
+  });
+
+  it('Revolutionary: Register Falsely? gets a once-only action with a hint', () => {
+    let g = toDay(mk(['revolutionary']), 1);
+    g = applyEffects(g, [{ type: 'reminder', seatId: seat(g, 'Fay').id, source: 'revolutionary', label: 'Aligned' }]);
+    const a = day('revolutionary', 'revolutionary:false');
+    const c = ch({ targets: ids(g, 'Fay') });
+    expect(texts(a.hints!(ctx(g, 'revolutionary'), c))).toMatch(/Fay may now register as evil/);
+    g = applyEffects(g, a.resolve(ctx(g, 'revolutionary'), c));
+    expect(a.available!(ctx(g, 'revolutionary'))).toBe('Already used');
+  });
+
+  it('Fibbin: once per game, only for good players', () => {
+    let g = toDay(mk(['fibbin']), 1);
+    const a = day('fibbin');
+    expect(legal(g, a, 'fibbin', 'Cat')).toBe('Evil');
+    g = applyEffects(g, a.resolve(ctx(g, 'fibbin'), ch({ targets: ids(g, 'Ben') })));
+    expect(a.available!(ctx(g, 'fibbin'))).toBe('Already used');
+  });
+
+  it('Sentinel: the bag check accepts one extra or one fewer Outsider', () => {
+    const script = game('tb', SEVEN).script;
+    const base = ['imp', 'poisoner', 'empath', 'chef', 'monk', 'washerwoman', 'saint'];
+    expect(checkBag(script, 7, [...base, 'sentinel']).ok).toBe(true);
+    // +2 Outsiders is still wrong.
+    expect(checkBag(script, 7, ['imp', 'poisoner', 'empath', 'chef', 'monk', 'saint', 'butler', 'sentinel']).ok).toBe(false);
+    // Without the Sentinel, +1 Outsider is wrong.
+    expect(checkBag(script, 7, base).ok).toBe(false);
   });
 });

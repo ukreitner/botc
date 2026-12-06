@@ -585,3 +585,11 @@ describe('night order', () => {
     expect(order).toEqual(['DUSK', 'albatross', 'wrecker', 'lighthousekeeper', 'siren', 'saltlanternferryman', 'pearldiver', 'navigator', 'smuggler', 'DAWN']);
   });
 });
+
+describe('audit: Siren and the Spy', () => {
+  it('choosing the Spy raises a registration hint', () => {
+    const g = toNight(game(SL, [['Ana', 'empath'], ['Ben', 'spy'], ['Cat', 'lighthousekeeper'], ['Dan', 'siren'], ['Eve', 'chef']]), 2);
+    const h = hints(g, stepFor(g, 'siren'), { targets: ids(g, 'Ben') });
+    expect(h.some((x) => /Spy/.test(x.text))).toBe(true);
+  });
+});

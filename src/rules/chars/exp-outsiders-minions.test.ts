@@ -561,3 +561,70 @@ describe('Xaan', () => {
     expect(stepFor(g, 'xaan').wakes).toMatch(/passed/);
   });
 });
+
+describe('Audit additions', () => {
+  it('Hermit acts as every Outsider on the script (not Drunk/Lunatic/Hermit)', () => {
+    const g = mk([['Ana', 'imp'], ['Ben', 'hermit'], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk']]);
+    const acts = R('hermit').actsAs!(ctxOf(g, 'hermit'));
+    expect(acts).toEqual(expect.arrayContaining(['golem', 'zealot', 'damsel', 'puzzlemaster', 'recluse']));
+    expect(acts).not.toContain('hermit');
+    expect(acts).not.toContain('drunk');
+    // The Hermit gets the Golem's day-time nomination hook.
+    const g2 = toDay(g, 1);
+    expect(dayActionsFor(g2, seat(g2, 'Ben')).some((d) => d.action.id === 'damsel-guess')).toBe(true);
+  });
+
+  it('Politician only comments when a basic win is pending against their team', () => {
+    const g = toDay(mk([['Ana', 'imp'], ['Ben', 'politician', { dead: true }], ['Cat', 'chef', { dead: true }], ['Dan', 'monk']]), 2);
+    expect(R('politician').check!(ctxOf(g, 'politician'))[0].text).toMatch(/most responsible/);
+  });
+
+  it('Zealot drunk or poisoned: not obliged to vote', () => {
+    const g = toDay(mk([['Ana', 'imp'], ['Ben', 'zealot', { reminders: [['poisoner', 'Poisoned']] }], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk']]), 1);
+    expect(R('zealot').onNominate!(ctxOf(g, 'zealot'), '', '')[0].text).toMatch(/need not vote/);
+  });
+
+  it('Plague Doctor who died poisoned gives the Storyteller nothing', () => {
+    let g = toNight(mk([['Ana', 'imp'], ['Ben', 'plaguedoctor', { dead: true, reminders: [['puzzlemaster', 'Drunk']] }], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk']]), 2);
+    const st = stepFor(g, 'plaguedoctor');
+    g = resolve(g, st, { characters: ['spy'] });
+    expect(seat(g, 'Ben').reminders.some((r) => r.label === 'Storyteller Ability')).toBe(false);
+    expect(stepFor(g, 'plaguedoctor').wakes).toMatch(/Already/);
+  });
+
+  it('Hatter: the Marionette cannot be woken to change', () => {
+    const g = toNight(mk([['Ana', 'imp'], ['Ben', 'marionette', { perceived: 'chef' }], ['Cat', 'baron'], ['Dan', 'hatter', { dead: true, reminders: [['hatter', 'Tea Party Tonight']] }], ['Eve', 'monk']]), 2);
+    expect(illegal(g, stepFor(g, 'hatter'), 'Ben')).toMatch(/Marionette/);
+    expect(illegal(g, stepFor(g, 'hatter'), 'Cat')).toBeNull();
+  });
+
+  it('Vizier babysitting Lil’ Monsta dies when executed (jinx)', () => {
+    const g = toDay(mk([['Ana', 'imp'], ['Ben', 'vizier', { reminders: [['lilmonsta', 'Is The Demon']] }], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
+    const hs = R('vizier').onExecute!(ctxOf(g, 'vizier'), seat(g, 'Ben').id);
+    expect(hs[0].text).toMatch(/die when executed/);
+    expect(hs[0].effects).toBeUndefined();
+  });
+
+  it('Vizier does not wake but its night row tells the storyteller whom to announce', () => {
+    const g = toNight(mk([['Ana', 'imp'], ['Ben', 'vizier'], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
+    expect(stepFor(g, 'vizier').wakes).toMatch(/Ben is the Vizier/);
+  });
+
+  it('Mezepheles day claim is unavailable once the Mezepheles is dead', () => {
+    const g = toDay(mk([['Ana', 'imp'], ['Ben', 'mezepheles', { dead: true }], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']]), 2);
+    expect(dayAction('mezepheles', 'mezepheles-word').available!(ctxOf(g, 'mezepheles'))).toMatch(/dead/);
+  });
+
+  it('Summoner/Courtier jinx: a Courtier-drunk Summoner still summons (Storyteller has the ability)', () => {
+    const g = toNight(mk([['Ana', 'chef'], ['Ben', 'summoner', { reminders: [['courtier', 'Drunk']] }], ['Cat', 'monk'], ['Dan', 'soldier'], ['Eve', 'empath']]), 3);
+    const st = stepFor(g, 'summoner');
+    const c = { targets: ids(g, 'Cat'), characters: ['imp'] };
+    expect(wins(hints(g, st, c))).toEqual([]);
+    expect(effects(g, st, c).some((e) => e.type === 'setCharacter')).toBe(true);
+  });
+
+  it('Marionette thinking they are the Huntsman: setup hint about the Damsel', () => {
+    const g = mk([['Ana', 'imp'], ['Ben', 'marionette', { perceived: 'huntsman' }], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk']]);
+    expect(R('marionette').check!(ctxOf(g, 'marionette')).map((h) => h.text).join()).toMatch(/Damsel was added/);
+  });
+});

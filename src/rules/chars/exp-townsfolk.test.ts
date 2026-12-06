@@ -13,7 +13,7 @@ const SCRIPT = customScript([
   'cultleader', 'engineer', 'farmer', 'fisherman', 'general', 'highpriestess', 'huntsman', 'king', 'knight', 'lycanthrope',
   'magician', 'nightwatchman', 'noble', 'pixie', 'poppygrower', 'preacher', 'princess', 'shugenja', 'steward', 'villageidiot',
   'monk', 'empath', 'chef', 'damsel', 'recluse', 'butler', 'drunk',
-  'poisoner', 'spy', 'scarletwoman', 'baron', 'witch', 'widow', 'imp', 'vortox', 'nodashii', 'leviathan',
+  'poisoner', 'spy', 'scarletwoman', 'baron', 'witch', 'widow', 'imp', 'vortox', 'nodashii', 'leviathan', 'vizier', 'legion',
 ]);
 const g0 = (seats: SeatSpec[]) => game(SCRIPT, seats);
 const ch = (p: Partial<StepChoice> = {}): StepChoice => ({ targets: [], characters: [], ...p });
@@ -505,5 +505,53 @@ describe('Fisherman & General & High Priestess', () => {
   it('General suggests a read', () => {
     const g = toNight(g0([['Ana', 'general'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
     expect(info(g, stepFor(g, 'general'))?.headline).toMatch(/suggested/);
+  });
+});
+
+describe('Audit additions', () => {
+  const evil7: SeatSpec[] = [['Ana', 'engineer'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath'], ['Fay', 'chef'], ['Gus', 'butler']];
+  it('Engineer creating Legion turns every evil player into Legion', () => {
+    const g = toNight(g0(evil7), 1);
+    const o = outcome(g, stepFor(g, 'engineer'), { yes: true, characters: ['legion'] });
+    const sets = o.effects.filter((e) => e.type === 'setCharacter');
+    expect(sets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ seatId: seat(g, 'Cat').id, character: 'legion' }),
+      expect.objectContaining({ seatId: seat(g, 'Ben').id, character: 'legion' }),
+    ]));
+  });
+  it('Engineer with Legion in play only learns it (jinx), no ability', () => {
+    let g = toNight(g0([['Ana', 'engineer'], ['Ben', 'legion'], ['Cat', 'legion'], ['Dan', 'monk'], ['Eve', 'empath'], ['Fay', 'chef'], ['Gus', 'butler']]), 1);
+    expect(info(g, stepFor(g, 'engineer'))?.cards?.[0]).toMatchObject({ characters: ['legion'] });
+    expect(outcome(g, stepFor(g, 'engineer'), { yes: true, characters: ['vortox'] }).effects.some((e) => e.type === 'setCharacter')).toBe(false);
+    g = toNight(g, 2);
+    expect(stepFor(g, 'engineer').wakes).toMatch(/Legion/);
+  });
+  it('Poppy Grower reveal: Minions also see the Magician as a Demon', () => {
+    let g = toNight(g0([['Ana', 'poppygrower', { dead: true }], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'magician'], ['Eve', 'empath'], ['Fay', 'chef'], ['Gus', 'butler']]), 1);
+    g = toNight(update(toDay(g, 1), (d) => kill(d, d.seats[0].id, 'execution')), 2);
+    const r = info(g, stepFor(g, 'poppygrower'))!;
+    expect(r.headline).toMatch(/DEMON → Cat & Dan/);
+    expect(r.headline).toMatch(/MINIONS → Ben & Dan/);
+  });
+  it('King: drunk King warns the Demon may not learn', () => {
+    const g = toNight(g0([['Ana', 'king', { reminders: [['generic', 'Poisoned']] }], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
+    expect(info(g, stepFor(g, 'king'))?.caveats?.some((c) => /Demon may not learn/.test(c.text))).toBe(true);
+  });
+  it('Banshee that is drunk now gets a warning instead of double votes', () => {
+    const g = toDay(g0([['Ana', 'banshee', { dead: true, reminders: [['banshee', 'Has Ability'], ['generic', 'Poisoned']] }], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
+    expect(standingHints(g).some((h) => h.level === 'warn' && /no double nominations/.test(h.text))).toBe(true);
+  });
+  it('Faux Paw shows up as a caveat on other info abilities (Empath)', () => {
+    const g = toNight(g0([['Ana', 'lycanthrope'], ['Ben', 'empath'], ['Cat', 'monk', { reminders: [['lycanthrope', 'Faux Paw']] }], ['Dan', 'poisoner'], ['Eve', 'imp']]), 1);
+    expect(info(g, stepFor(g, 'empath'))?.caveats?.some((c) => /Cat has Faux Paw/.test(c.text))).toBe(true);
+  });
+  it('Magician jinx with the Vizier: do not point at the Magician', () => {
+    const g = toNight(g0([['Ana', 'magician'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'vizier'], ['Eve', 'empath'], ['Fay', 'chef'], ['Gus', 'butler']]), 1);
+    expect(rulesFor('magician')!.evilInfo!(ctxOf(g, 'magician', 'Ana'), 'demonInfo')[0].text).toMatch(/Vizier jinx/);
+  });
+  it('Al-Saahir: Vizier jinx note', () => {
+    const g = toDay(g0([['Ana', 'alsaahir'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'vizier'], ['Eve', 'empath']]), 1);
+    const { a, ctx } = dayAction(g, 'alsaahir', 'Ana', 'alsaahir:guess');
+    expect(a.hints!(ctx, ch({ targets: ids(g, 'Cat', 'Ben') })).some((h) => /Vizier jinx/.test(h.text))).toBe(true);
   });
 });

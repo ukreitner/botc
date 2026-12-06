@@ -69,6 +69,8 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>, cha
     const out: string[] = [];
     // Barista: sober & healthy until dusk, whatever else is going on.
     if (s.reminders.some((r) => /sober & healthy/i.test(r.label))) return out;
+    // Beggar: "You are sober & healthy."
+    if (s.character === 'beggar') return out;
     if (s.character === 'drunk') out.push(`${s.name} is the Drunk`);
     if (s.perceived && s.perceived !== s.character && s.character !== 'drunk' && characterId && characterId === s.perceived)
       out.push(`${s.name} is actually the ${char(s.character ?? '')?.name ?? '?'} (thinks ${char(s.perceived)?.name ?? '?'})`);
@@ -159,6 +161,12 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>, cha
         out.push({ level: 'rule', source: 'vortox', text: 'The Vortox is in play: Townsfolk information MUST be false.' });
       const mis = game.seats.filter((o) => o.id !== s.id && o.character && MISREGISTERS[o.character]);
       for (const m of mis) out.push({ level: 'info', source: m.character!, text: `${m.name}: ${MISREGISTERS[m.character!]}` });
+      // Lycanthrope: while a sober Lycanthrope lives, the Faux Paw player registers as evil to everything.
+      const lycan = game.seats.some((o) => o.character === 'lycanthrope' && !o.dead && impairments(o).length === 0);
+      if (lycan)
+        for (const f of game.seats)
+          if (f.id !== s.id && f.reminders.some((r) => r.source === 'lycanthrope' && r.label.toLowerCase() === 'faux paw'))
+            out.push({ level: 'info', source: 'lycanthrope', text: `${f.name} has Faux Paw: registers as evil while the Lycanthrope lives.` });
       return out;
     },
     scriptCharacters: (t) => game.script.characters.filter((id) => !t || char(id)?.team === t),

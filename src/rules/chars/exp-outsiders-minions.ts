@@ -173,7 +173,7 @@ const OUTSIDERS: AbilityRules[] = [
         minPlayers: 0,
         characters: 15,
         prompt: 'Who changes character, and to what? (pick players, then their new characters in the same order)',
-        playerFilter: (ctx, s) => (isTeamOf(ctx, s, 'minion', 'demon') ? null : 'Not a Minion or Demon'),
+        playerFilter: (ctx, s) => (s.character === 'marionette' ? 'The Marionette is never woken' : isTeamOf(ctx, s, 'minion', 'demon') ? null : 'Not a Minion or Demon'),
         characterPool: (ctx) => [...ctx.h.scriptCharacters('minion'), ...ctx.h.scriptCharacters('demon')],
       },
       info: () => ({
@@ -254,6 +254,8 @@ const OUTSIDERS: AbilityRules[] = [
   },
   {
     id: 'hermit',
+    // Every Outsider ability on the script (the Drunk's and Lunatic's are delusions, not abilities to run).
+    actsAs: (ctx) => ctx.h.scriptCharacters('outsider').filter((c) => !['hermit', 'drunk', 'lunatic'].includes(c)),
     tips: [
       'Decide during setup whether the Hermit removes an Outsider ([-0 or -1 Outsider]).',
       'The Hermit has every Outsider ability on the script — wake them at those steps, using their 1/2/3 reminders when the real Outsider is in play.',
@@ -338,6 +340,7 @@ const OUTSIDERS: AbilityRules[] = [
     onNominate: (ctx) => {
       const z = me(ctx);
       if (z.dead || ctx.h.aliveCount() < 5) return [];
+      if (isImpaired(ctx)) return [{ level: 'info', text: `${z.name} is the Zealot but drunk or poisoned — they need not vote. (${ctx.h.impairments(z).join('; ')})` }];
       return [{ level: 'rule', text: `${z.name} is the Zealot: with ${ctx.h.aliveCount()} players alive they MUST vote for this nomination.` }];
     },
     onVoteClosed: (ctx, n) => {
@@ -407,19 +410,23 @@ function plagueStep(): NightAction {
     info: (ctx, c) => ({
       headline: c.characters[0] ? `You now have the ${ctx.h.charName(c.characters[0])} ability — tell no one` : 'Choose a Minion ability (usually not in play)',
     }),
-    resolve: (ctx, c) =>
-      c.characters[0]
+    resolve: (ctx, c) => {
+      // Died drunk or poisoned: the Storyteller gains nothing (and the step is not offered again).
+      if (isImpaired(ctx)) return [{ type: 'memory', key: 'plaguedoctor:ability', value: 'none' }];
+      return c.characters[0]
         ? [
             { type: 'reminder', seatId: me(ctx).id, source: 'plaguedoctor', label: 'Storyteller Ability' },
             { type: 'memory', key: 'plaguedoctor:ability', value: c.characters[0] },
           ]
-        : [],
+        : [];
+    },
     hints: (ctx, c) => {
       const out: Hint[] = [];
       const ch = c.characters[0];
       if (ch && PLAGUE_JINX[ch]) out.push({ level: 'rule', source: ch, text: `Plague Doctor jinx — ${PLAGUE_JINX[ch]}` });
       if (ch && ctx.h.inPlay(ch)) out.push({ level: 'info', text: `The ${ctx.h.charName(ch)} is already in play.` });
-      out.push({ level: 'info', text: 'If the Plague Doctor was drunk or poisoned when they died, you gain nothing.' });
+      if (isImpaired(ctx)) out.push(impairedHint(ctx, 'you gain NO Minion ability (confirming records that)'));
+      else out.push({ level: 'info', text: 'If the Plague Doctor was drunk or poisoned when they died, you gain nothing.' });
       return out;
     },
   };
@@ -553,7 +560,7 @@ function summonerNight(first: boolean): NightAction {
       if (!summonNow(ctx)) return [...out, { type: 'reminder', seatId: me(ctx).id, source: 'summoner', label: `Night ${Math.min(ctx.n, 3)}` }];
       const t = target(ctx, c);
       const d = c.characters[0];
-      if (!t || !d || isImpaired(ctx)) return [...out, { type: 'reminder', seatId: me(ctx).id, source: 'summoner', label: `Night ${Math.min(ctx.n, 3)}` }];
+      if (!t || !d || summonerBlocked(ctx)) return [...out, { type: 'reminder', seatId: me(ctx).id, source: 'summoner', label: `Night ${Math.min(ctx.n, 3)}` }];
       return [
         ...out,
         { type: 'reminder', seatId: me(ctx).id, source: 'summoner', label: 'No Ability' },
@@ -568,7 +575,9 @@ function summonerNight(first: boolean): NightAction {
       if (ctx.n === 2 && ctx.h.scriptCharacters('demon').includes('pukka'))
         out.push({ level: 'info', source: 'pukka', text: 'Jinx: the Summoner may summon a Pukka tonight (night 2) instead of night 3.' });
       if (!summonNow(ctx)) return out;
-      if (isImpaired(ctx)) {
+      if (isImpaired(ctx) && !summonerBlocked(ctx))
+        out.push({ level: 'rule', source: 'courtier', text: 'Courtier jinx: the Courtier’s drunk Summoner has no ability, so YOU have the Summoner ability — choose the player and Demon as normal.' });
+      if (summonerBlocked(ctx)) {
         out.push(win('good', 'The Summoner could not create a Demon', `${me(ctx).name} (Summoner) is drunk or poisoned on night 3 — no Demon can be created: good wins.`));
         return out;
       }
@@ -585,6 +594,8 @@ function summonerNight(first: boolean): NightAction {
     },
   };
 }
+/** Courtier jinx: a living Summoner made drunk by the Courtier has no ability, so the Storyteller has it and summons as normal. */
+const summonerBlocked = (ctx: RuleCtx) => isImpaired(ctx) && !ctx.h.hasReminder(me(ctx), 'courtier');
 const summonNow = (ctx: RuleCtx) => ctx.n >= 3 || (ctx.n === 2 && ctx.h.scriptCharacters('demon').includes('pukka'));
 
 function widowStep(): NightAction {
@@ -837,7 +848,10 @@ const MINIONS: AbilityRules[] = [
     check: (ctx) => {
       const m = me(ctx);
       if (ctx.game.phase.kind !== 'setup' || !ctx.h.demons().length) return [];
-      return neighboursDemon(ctx, m) ? [] : [{ level: 'warn', text: `${m.name} is the Marionette but doesn’t sit next to the Demon.` }];
+      const out: Hint[] = neighboursDemon(ctx, m) ? [] : [{ level: 'warn', text: `${m.name} is the Marionette but doesn’t sit next to the Demon.` }];
+      if (m.perceived === 'huntsman' && !ctx.h.inPlay('damsel')) out.push({ level: 'info', source: 'damsel', text: 'Jinx: a Marionette who thinks they are the Huntsman means the Damsel was added during setup.' });
+      if (m.perceived === 'balloonist') out.push({ level: 'info', source: 'balloonist', text: 'Jinx: a Marionette who thinks they are the Balloonist means an Outsider may have been added during setup.' });
+      return out;
     },
     tips: [
       'The Marionette never wakes with the Minions, Snitch, Damsel, Hatter or Lil’ Monsta.',
@@ -886,7 +900,9 @@ const MINIONS: AbilityRules[] = [
         id: 'mezepheles-word',
         label: 'A good player said the secret word',
         available: (ctx) =>
-          ctx.h.hasReminder(me(ctx), 'mezepheles', 'No Ability') || ctx.h.withReminder('mezepheles', 'Turns Evil').length ? 'Someone already said it' : true,
+          me(ctx).dead
+            ? 'The Mezepheles is dead'
+            : ctx.h.hasReminder(me(ctx), 'mezepheles', 'No Ability') || ctx.h.withReminder('mezepheles', 'Turns Evil').length ? 'Someone already said it' : true,
         choose: choosePlayers(1, 'Which good player said the word first?', (ctx, s) => (ctx.h.isGood(s) ? null : 'Not good')),
         resolve: (_ctx, c) => c.targets.map((id): Effect => ({ type: 'reminder', seatId: id, source: 'mezepheles', label: 'Turns Evil' })),
       },
@@ -1002,19 +1018,20 @@ const MINIONS: AbilityRules[] = [
   {
     id: 'vizier',
     firstNight: {
-      wake: () => 'Does not wake — announce at dawn',
+      wake: (ctx) => (ctx.h.inPlay('alsaahir') || ctx.h.inPlay('investigator') ? 'Does not wake — do NOT announce the Vizier (jinx)' : `Does not wake — at dawn announce: “${me(ctx).name} is the Vizier.”`),
       info: (ctx) =>
         ctx.h.inPlay('alsaahir') || ctx.h.inPlay('investigator')
           ? { headline: 'Do NOT announce the Vizier (jinx with Investigator / Alsaahir)' }
           : { headline: `At dawn, announce: “${me(ctx).name} is the Vizier.”` },
     },
     protects: (ctx, t, kind) =>
-      t.id === ctx.seat?.id && (kind === 'day' || kind === 'execution') && !ctx.seat.dead && (!isImpaired(ctx) || ctx.h.inPlay('courtier') || ctx.h.inPlay('preacher'))
+      t.id === ctx.seat?.id && !ctx.h.hasReminder(t, 'lilmonsta') && (kind === 'day' || kind === 'execution') && !ctx.seat.dead && (!isImpaired(ctx) || ctx.h.inPlay('courtier') || ctx.h.inPlay('preacher'))
         ? `${t.name} is the Vizier — they cannot die during the day.`
         : null,
     onExecute: (ctx, executedId) => {
       if (executedId !== me(ctx).id) return [];
       if (isImpaired(ctx)) return [impairedHint(ctx, 'they can die today')];
+      if (ctx.h.hasReminder(me(ctx), 'lilmonsta')) return [{ level: 'rule', source: 'lilmonsta', text: `Jinx: ${me(ctx).name} (Vizier) is babysitting Lil’ Monsta — they die when executed.` }];
       return [{ level: 'rule', text: `${me(ctx).name} is the Vizier: executed, but they do not die.`, effects: [{ type: 'revive', seatId: me(ctx).id }], action: `${me(ctx).name} survives` }];
     },
     day: [

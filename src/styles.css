@@ -1371,6 +1371,15 @@ textarea.input {
   gap: 6px;
   padding: 8px 0 6px;
 }
+/* Long lists (night order): keep the title and its way back in view. */
+.dock-scroll > .dock-head:has(+ .night-list) {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+  margin: 0 -16px;
+  padding: 8px 16px 6px;
+}
 .dock-head h3 {
   font-size: 17px;
 }

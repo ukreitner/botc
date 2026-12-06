@@ -47,9 +47,19 @@ interface GameUI {
   setDockOpen: (o: boolean) => void;
 }
 
+// A vote in progress survives a reload (the phone locks, the tab is killed).
+const VOTE_KEY = 'grimoire.vote';
+function savedVote(): VoteState | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(VOTE_KEY) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
 export const useGameUI = create<GameUI>((set, get) => ({
   pick: null,
-  vote: null,
+  vote: typeof window !== 'undefined' ? savedVote() : null,
   seatSheet: null,
   card: null,
   acting: null,
@@ -81,3 +91,14 @@ export const useGameUI = create<GameUI>((set, get) => ({
   showCard: (card) => set({ card }),
   setDockOpen: (dockOpen) => set({ dockOpen }),
 }));
+
+if (typeof window !== 'undefined')
+  useGameUI.subscribe((s, prev) => {
+    if (s.vote === prev.vote) return;
+    try {
+      if (s.vote) sessionStorage.setItem(VOTE_KEY, JSON.stringify(s.vote));
+      else sessionStorage.removeItem(VOTE_KEY);
+    } catch {
+      /* ignore */
+    }
+  });

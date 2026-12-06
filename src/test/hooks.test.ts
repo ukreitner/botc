@@ -1,7 +1,7 @@
 // Engine-level hooks added during e2e testing: noVote (Riot day 3),
 // nominatesAfterExecution (Butcher) and NightAction.suggest (Boffin).
 import { describe, expect, it } from 'vitest';
-import { customScript, game, seat, stepFor, toDay, toNight } from './util';
+import { customScript, game, illegal as illegalPick, resolve as resolveStep, seat, stepFor, toDay, toNight } from './util';
 import { execute, nominate, noVoteReason, nominatorsAfterExecution, update } from '../engine/game';
 import { makeCtx } from '../rules/ctx';
 
@@ -75,5 +75,39 @@ describe('NightAction.suggest (Boffin)', () => {
     const step = stepFor(g, 'boffin');
     const s = step.action!.suggest!(makeCtx(g, 'boffin', seat(g, 'Bob')));
     expect(s?.characters).toEqual(['soldier']);
+  });
+});
+
+describe('Beggar', () => {
+  it('is never drunk or poisoned', () => {
+    let g = game('tb', [
+      ['Ann', 'imp'],
+      ['Bob', 'poisoner'],
+      ['Cat', 'beggar', { traveller: true, reminders: [['poisoner', 'Poisoned']] }],
+      ['Dan', 'chef'],
+      ['Eve', 'empath'],
+    ]);
+    g = toNight(g, 2);
+    const ctx = makeCtx(g, 'beggar', seat(g, 'Cat'));
+    expect(ctx.h.isDrunkOrPoisoned(seat(g, 'Cat'))).toBe(false);
+  });
+});
+
+describe('Sage jinx (Leviathan)', () => {
+  it('the Leviathan chooses the Sage: the Sage wakes and does not die', () => {
+    const base = game(customScript(['leviathan', 'sage', 'chef', 'empath', 'monk', 'poisoner']), [
+      ['Ann', 'leviathan'],
+      ['Bob', 'sage'],
+      ['Cat', 'chef'],
+      ['Dan', 'empath'],
+      ['Eve', 'poisoner'],
+    ]);
+    let g = toNight(base, 2);
+    const lev = stepFor(g, 'leviathan');
+    expect(illegalPick(g, lev, 'Eve')).toBeTruthy(); // evil
+    g = resolveStep(g, lev, { targets: [seat(g, 'Bob').id] });
+    expect(g.night?.pendingDeaths.some((d) => d.seatId === seat(g, 'Bob').id)).toBe(false);
+    const sage = stepFor(g, 'sage');
+    expect(sage.wakes).toBe(true);
   });
 });

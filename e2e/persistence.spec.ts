@@ -65,11 +65,15 @@ test('a reload mid-vote keeps the nomination and the game', async ({ page }) => 
   await seatBtn(page, 'Ann').click();
   const count = page.getByRole('button', { name: /Count the votes on Ann/ });
   await count.click();
+  await page.getByRole('button', { name: /Hand up/ }).click();
+  await page.getByRole('button', { name: /Hand up/ }).click();
+  await expect(page.locator('.vote-count')).toContainText('2');
   await page.waitForTimeout(300);
   await page.reload();
   await expect(page.locator('.grim-seat')).toHaveCount(7);
   await expect(page.locator('.phase-name')).toHaveText(/Day 1/);
-  await expect(count).toBeVisible();
+  // The sweep resumes where it was, hands already counted.
+  await expect(page.locator('.vote-count')).toContainText('2');
   const g = await savedGame(page);
   expect(g.nominations).toHaveLength(1);
   errs.expectNone();

@@ -679,3 +679,33 @@ describe('No Dashii poison follows the Demon', () => {
     expect(labels(p, 'B')).toEqual(['Poisoned']);
   });
 });
+
+describe('audit: dead holders, evil Klutz, answer tokens', () => {
+  it('a dead Savant, Artist or Juggler has no day ability', () => {
+    const g = toDay(
+      game('sv', [['A', 'vortox'], ['B', 'savant', { dead: true }], ['C', 'artist', { dead: true }], ['D', 'juggler', { dead: true }], ['E', 'witch']]),
+      1,
+    );
+    expect(day(g, 'savant', 'B', 'savant:visit').available).toBe('Dead');
+    expect(day(g, 'artist', 'C', 'artist:question').available).toBe('Dead');
+    expect(day(g, 'juggler', 'D', 'juggler:guess').available).toBe('Dead');
+  });
+
+  it('an evil Klutz choosing an evil player loses the game for evil', () => {
+    let g = toDay(game('sv', [['A', 'vortox'], ['B', 'klutz', { alignment: 'evil' }], ['C', 'oracle'], ['D', 'sage'], ['E', 'witch']]), 1);
+    g = execute(g, seat(g, 'B').id);
+    const r = day(g, 'klutz', 'B', 'klutz:choose', { targets: ids(g, 'E') });
+    expect(r.hints.find((h) => h.level === 'win')?.effects?.[0]).toMatchObject({ winner: 'good' });
+  });
+
+  it('Flowergirl and Town Crier leave their answer token, replaced each night', () => {
+    let g = toDay(game('sv', [['A', 'vortox'], ['B', 'flowergirl'], ['C', 'towncrier'], ['D', 'witch'], ['E', 'oracle'], ['F', 'sage']]), 1);
+    g = nominate(g, seat(g, 'D').id, seat(g, 'E').id);
+    g = closeVote(g, g.nominations[0].id, ids(g, 'A'));
+    let n2 = toNight(g, 2);
+    n2 = resolve(n2, stepFor(n2, 'flowergirl'));
+    n2 = resolve(n2, stepFor(n2, 'towncrier'));
+    expect(labels(n2, 'B')).toEqual(['Demon Voted']);
+    expect(labels(n2, 'C')).toEqual(['Minion Nominated']);
+  });
+});

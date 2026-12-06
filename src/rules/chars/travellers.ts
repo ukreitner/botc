@@ -233,7 +233,7 @@ const judge: DayAction = {
     if (isImpaired(ctx)) return spent;
     const nominee = ctx.h.seatById(n.nominee);
     if (c.yes) return [...spent, { type: 'log', text: `Judge: ${nominee?.name} is executed regardless of the vote`, seats: [n.nominee] }, { type: 'execute', seatId: n.nominee, by: 'judge', nominationId: n.id }];
-    return [...spent, { type: 'memory', key: `judge:failed:${n.id}`, value: true }, { type: 'log', text: `Judge: the execution of ${nominee?.name} fails`, seats: [n.nominee] }];
+    return [...spent, { type: 'memory', key: `judge:failed:${n.id}`, value: true }, ...(n.closed ? [{ type: 'setVoteCount' as const, nominationId: n.id, count: 0 }] : []), { type: 'log', text: `Judge: the execution of ${nominee?.name} fails`, seats: [n.nominee] }];
   },
   hints: (ctx, c) => {
     if (c.yes === undefined) return [{ level: 'info', text: 'Announce the outcome publicly, regardless of the tally.' }];
@@ -443,6 +443,11 @@ export const rules: AbilityRules[] = [
     id: 'judge',
     setup: [alignmentTask('judge', 'Judge')],
     day: [judge],
+    // A "fail" ruled before the vote closes: the tally still must not put the nominee on the block.
+    onVoteClosed: (ctx, n) =>
+      ctx.h.mem(`judge:failed:${n.id}`) && (n.voteCount ?? n.votes.length) !== 0
+        ? [{ level: 'rule', text: `The Judge ruled that ${ctx.h.name(n.nominee)}'s execution fails: the tally is 0.`, effects: [{ type: 'setVoteCount', nominationId: n.id, count: 0 }], action: 'Tally is 0' }]
+        : [],
     tips: ['Once per game, only on a nomination made by another player. Announce the result whatever the tally.'],
   },
   {
@@ -568,11 +573,16 @@ export const rules: AbilityRules[] = [
       hints: (ctx, c) => {
         const t = target(ctx, c);
         if (!t || !c.yes || !ctx.seat) return [];
+        if (isImpaired(ctx)) return [impairedNote(ctx, `they learn nothing true and nobody dies from the Harlot.`)];
+        const out: Hint[] = [];
+        const mis = ctx.h.misregistration(t);
+        if (mis) out.push({ level: 'info', text: `${t.name}: ${mis}` });
         if (ctx.h.team(t) === 'demon')
-          return [{ level: 'warn', text: `${t.name} is the Demon: don't kill them both — that would end the game.` }];
+          return [...out, { level: 'warn', text: `${t.name} is the Demon: don't kill them both — that would end the game.` }];
         const a = proposeDeath(ctx, ctx.seat, 'night');
         const b = proposeDeath(ctx, t, 'night');
         return [
+          ...out,
           ...a.hints,
           ...b.hints,
           { level: 'info', text: `You may decide both die tonight.`, effects: [...a.effects, ...b.effects], action: `${ctx.seat.name} & ${t.name} die` },
