@@ -1,11 +1,11 @@
 // Bundled character data and script loading.
-import rawCharacters from '../data/characters.json';
-import rawNight from '../data/night.json';
-import rawGuide from '../data/guide.json';
-import tb from '../data/scripts/tb.json';
-import bmr from '../data/scripts/bmr.json';
-import sv from '../data/scripts/sv.json';
-import saltAndLantern from '../data/scripts/salt-and-lantern.json';
+import rawCharacters from '../data/characters.json' with { type: 'json' };
+import rawNight from '../data/night.json' with { type: 'json' };
+import rawGuide from '../data/guide.json' with { type: 'json' };
+import tb from '../data/scripts/tb.json' with { type: 'json' };
+import bmr from '../data/scripts/bmr.json' with { type: 'json' };
+import sv from '../data/scripts/sv.json' with { type: 'json' };
+import saltAndLantern from '../data/scripts/salt-and-lantern.json' with { type: 'json' };
 import type { Character, Script, Team } from './types';
 
 interface RawCharacter {
