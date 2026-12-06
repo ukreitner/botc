@@ -1,0 +1,8 @@
+{
+  "appId": "com.clocktower.grimoire",
+  "appName": "Clocktower Grimoire",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0b0911"
+  }
+}

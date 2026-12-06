@@ -39,8 +39,8 @@ fields:
 Outputs (both pretty-printed with one-space indent, grouped by edition then
 team then id, matching the existing files so diffs stay reviewable):
 
-    engine/src/main/resources/botc/data/characters.json
-    engine/src/main/resources/botc/data/night_and_jinxes.json
+    src/data/characters.json
+    src/data/night_and_jinxes.json
 
 Usage:
     python3 tools/regen-data.py                 # regenerate from vendored data
@@ -65,7 +65,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 VENDOR = os.path.join(HERE, "data")
 OVERLAY_PATH = os.path.join(HERE, "app-overlay.json")
-DATA_DIR = os.path.join(ROOT, "engine", "src", "main", "resources", "botc", "data")
+DATA_DIR = os.path.join(ROOT, "src", "data")
 CHARACTER_KT = os.path.join(
     ROOT, "engine", "src", "main", "kotlin", "com", "clocktower", "engine", "Character.kt"
 )
@@ -438,7 +438,7 @@ def validate(characters, jinxes, first_night, other_night, loric_value, problems
 
     # Guide coverage (D23 / ARCHITECTURE §2.14) — advisory: the guide is a
     # hand-written file, not a generated one.
-    guide_path = os.path.join(DATA_DIR, "night_guide.json")
+    guide_path = os.path.join(DATA_DIR, "guide.json")
     if os.path.exists(guide_path):
         guide = load_json(guide_path)
         for c in characters:
@@ -560,7 +560,7 @@ def main() -> int:
     if not args.check:
         write_json(os.path.join(DATA_DIR, "characters.json"), characters)
         write_json(
-            os.path.join(DATA_DIR, "night_and_jinxes.json"),
+            os.path.join(DATA_DIR, "night.json"),
             {"jinxes": jinxes, "firstNight": first_night, "otherNight": other_night},
         )
 

@@ -5,9 +5,9 @@ storyteller run-book lives in four places:
 
 | file | generated? | by |
 |---|---|---|
-| `engine/src/main/resources/botc/data/characters.json` | **yes**, wholesale | `tools/regen-data.py` |
-| `engine/src/main/resources/botc/data/night_and_jinxes.json` | **yes**, wholesale | `tools/regen-data.py` |
-| `engine/src/main/resources/botc/data/night_guide.json` | hand-written, patched | `tools/patch-night-guide.py` |
+| `src/data/characters.json` | **yes**, wholesale | `tools/regen-data.py` |
+| `src/data/night.json` | **yes**, wholesale | `tools/regen-data.py` |
+| `src/data/guide.json` | hand-written, patched | `tools/patch-night-guide.py` |
 | `tools/app-overlay.json` | hand-edited | — (seedable with `--bootstrap-overlay`) |
 
 Do not hand-edit the two generated files. Change the overlay or the script and
@@ -475,7 +475,7 @@ the overlay entry and the matching row from `DataParityTest.appReminders`.
 
 ## Salt & Lantern homebrew bundle
 
-`engine/src/main/resources/botc/data/salt-and-lantern.json` is the supplied script
+`src/data/salt-and-lantern.json` is the supplied script
 with the user-requested v1.2 Ferryman correction and v1.3 Wrecker restriction,
 independent of the
 official-data regenerator. `docs/salt-and-lantern.md` is the matching revised
