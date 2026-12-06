@@ -17,6 +17,7 @@ import { CharArt, HintView, Token, toast } from '../kit';
 import { CharacterGrid } from './pickers';
 import { CardBuilder } from './CardBuilder';
 import { CardFace } from './ShowCard';
+import { EditableCard, remapPlayers } from './EditableCard';
 import { describeEffects } from './ActionRunner';
 import { bell, buzz } from '../feedback';
 
@@ -437,12 +438,22 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
       return game.script.characters;
     }
   })() : [];
-  const fxLines = describeEffects(game, outcome.effects);
+  // The storyteller's edits to the suggested cards (kept while the suggestion is unchanged).
+  const computedCards = outcome.info?.cards ?? [];
+  const cardsKey = JSON.stringify(computedCards);
+  const [edits, setEdits] = useState<{ key: string; cards: Record<number, Card> }>({ key: '', cards: {} });
+  const myEdits = edits.key === cardsKey ? edits.cards : {};
+  const cards = computedCards.map((c, i) => myEdits[i] ?? c);
+  const edited = Object.keys(myEdits).length > 0;
+  // Swapped players carry their reminders along (Washerwoman's Townsfolk/Wrong...).
+  const moved = remapPlayers(computedCards[0], cards[0]);
+  const effects = moved.size ? outcome.effects.map((e) => (e.type === 'reminder' && moved.has(e.seatId) ? { ...e, seatId: moved.get(e.seatId)! } : e)) : outcome.effects;
+  const fxLines = describeEffects(game, effects);
 
   const confirm = () => {
     const shown = (game.shown ?? []).some((s) => s.stepId === step.id && s.night === game.night?.n);
-    const autoCard = !shown && outcome.info?.cards?.[0] && seat ? [{ seatId: seat.id, card: outcome.info.cards[0] }] : [];
-    commit(confirmStep(game, step, choice, outcome.effects, [...autoCard, ...(outcome.shownTo ?? [])]));
+    const autoCard = !shown && cards[0] && seat ? [{ seatId: seat.id, card: cards[0] }] : [];
+    commit(confirmStep(game, step, choice, effects, [...autoCard, ...(outcome.shownTo ?? [])]));
     useGameUI.setState({ pick: null });
     buzz(12);
     onAdvance();
@@ -534,8 +545,9 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
           {reveal ? (
             <>
               <div className="info-headline">
-                <Sparkles size={16} /> {outcome.info.headline}
+                <Sparkles size={16} /> {edited ? `You'll show: ${cards.map((c) => cardSummary(game, c)).join(' · ')}` : outcome.info.headline}
               </div>
+              {edited && <div className="small faint">Suggested: {outcome.info.headline}</div>}
               {outcome.info.detail && <div className="small muted">{outcome.info.detail}</div>}
             </>
           ) : (
@@ -543,12 +555,22 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
               Show the computed answer
             </button>
           )}
-          {(outcome.info.cards?.length ?? 0) > 0 && (
+          {cards.length > 0 && (
             <div className="info-cards">
-              {outcome.info.cards!.map((card, i) => (
-                <button key={i} className="info-card" onClick={() => show(card)}>
-                  <CardFace game={game} card={card} small />
-                </button>
+              {cards.map((card, i) => (
+                <EditableCard
+                  key={i}
+                  game={game}
+                  card={card}
+                  edited={!!myEdits[i]}
+                  onChange={(c) => setEdits({ key: cardsKey, cards: { ...myEdits, [i]: c } })}
+                  onReset={() => {
+                    const rest = { ...myEdits };
+                    delete rest[i];
+                    setEdits({ key: cardsKey, cards: rest });
+                  }}
+                  onShow={show}
+                />
               ))}
             </div>
           )}
@@ -604,6 +626,17 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
       <CardBuilder game={game} open={builder} onClose={() => setBuilder(false)} onShow={show} />
     </div>
   );
+}
+
+/** A short description of a card, for the headline once the storyteller changed it. */
+function cardSummary(game: Game, c: Card): string {
+  const lookup = makeLookup(game.script);
+  const parts: string[] = [];
+  if (c.kind === 'yes' || c.kind === 'no') parts.push(c.kind.toUpperCase());
+  if (c.kind === 'number') parts.push(String(c.number ?? 0));
+  if (c.characters?.length) parts.push(c.characters.map((id) => lookup(id)?.name ?? id).join(' & '));
+  if (c.players?.length) parts.push(c.players.map((id) => game.seats.find((s) => s.id === id)?.name ?? '?').join(' & '));
+  return parts.join(', ') || (c.text ?? 'a card');
 }
 
 export { GUIDE, recordShown, update };

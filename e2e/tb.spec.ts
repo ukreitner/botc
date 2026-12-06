@@ -290,7 +290,7 @@ test.describe('TB first night', () => {
     // Investigator: the Poisoner is Bob.
     await expectStep(page, 'Investigator');
     await expect(headline(page)).toHaveText(/Show the Poisoner token, point at .*Bob/);
-    await page.locator('.info-card').first().click();
+    await page.locator('.edit-card').first().getByRole('button', { name: 'Show' }).click();
     await expect(page.locator('.showcard')).toContainText('Bob');
     await page.locator('.showcard').click();
     await done(page);
@@ -740,7 +740,7 @@ test.describe('TB later nights: Scarlet Woman, Undertaker', () => {
     await act(page, 'Imp', 'Hal');
     await expectStep(page, 'Undertaker');
     await expect(headline(page)).toHaveText('Show the Poisoner token');
-    await page.locator('.info-card').first().click();
+    await page.locator('.edit-card').first().getByRole('button', { name: 'Show' }).click();
     await expect(page.locator('.showcard')).toContainText('Poisoner');
     await page.locator('.showcard').click();
     await done(page);
