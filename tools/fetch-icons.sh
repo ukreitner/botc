@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fetches the official Blood on the Clocktower character icons (as bundled
 # by the community townsquare project) and installs them as app assets,
-# named by our normalized character ids. Run before assembling the APK.
+# named by our normalized character ids, then normalises them to
+# public/icons/<id>.webp (tools/normalize-icons.mjs). Run before building.
 #
 # The art is (c) Steven Medway / The Pandemonium Institute. It is fetched
 # at build time for personal, non-commercial storyteller use and is
@@ -9,7 +10,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$ROOT/app/src/main/assets/icons"
+DEST="$ROOT/tools/.icon-cache"
+OUT="$ROOT/public/icons"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -25,7 +27,7 @@ if [ -z "$ICON_DIR" ]; then
 fi
 
 mkdir -p "$DEST"
-node - "$ICON_DIR" "$DEST" "$ROOT/engine/src/main/resources/botc/data/characters.json" <<'EOF'
+node - "$ICON_DIR" "$DEST" "$ROOT/src/data/characters.json" <<'EOF'
 const fs = require('fs');
 const path = require('path');
 const [iconDir, dest, charactersPath] = process.argv.slice(2);
@@ -110,7 +112,7 @@ fi
 rm -f "$MISSING_FILE"
 
 TOTAL=$(ls "$DEST" | wc -l)
-node - "$DEST" "$ROOT/engine/src/main/resources/botc/data/characters.json" <<'EOF'
+node - "$DEST" "$ROOT/src/data/characters.json" <<'EOF'
 const fs = require('fs');
 const [dest, charactersPath] = process.argv.slice(2);
 const ids = JSON.parse(fs.readFileSync(charactersPath, 'utf8')).map(c => c.id);
@@ -121,3 +123,5 @@ if (missing.length) {
   console.log(`Still missing (monogram fallback): ${missing.join(', ')}`);
 }
 EOF
+
+node "$ROOT/tools/normalize-icons.mjs" "$DEST" "$OUT"

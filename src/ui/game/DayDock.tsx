@@ -1,0 +1,380 @@
+// The day: dawn summary, nominations with a clockwise voting sweep,
+// execution, timers, and the move to night.
+import { useEffect, useMemo, useState } from 'react';
+import { Gavel, Hand, Moon, Timer, Megaphone, X, Check, Undo2 } from 'lucide-react';
+import type { Game, Nomination } from '../../engine/types';
+import { makeLookup } from '../../engine/data';
+import { applyEffects, closeVote, execute, nominate, onTheBlock, startNight, update, voteCount, voteThreshold } from '../../engine/game';
+import { executionHints, nominationHints, standingHints } from '../../engine/hints';
+import type { Hint } from '../../rules/types';
+import { commit, useApp } from '../../store';
+import { useGameUI } from '../gameUi';
+import { HintView, Sheet, toast } from '../kit';
+import { bell, buzz } from '../feedback';
+
+export function DayDock({ game }: { game: Game }) {
+  const day = game.phase.kind === 'day' ? game.phase.n : 0;
+  const lookup = makeLookup(game.script);
+  const { pick, vote, setPick, setVote } = useGameUI();
+  const [afterExec, setAfterExec] = useState<Hint[] | null>(null);
+  const [confirmNight, setConfirmNight] = useState(false);
+  const today = game.nominations.filter((n) => n.day === day);
+  const block = onTheBlock(game, day);
+  const executedToday = game.executions.find((e) => e.day === day);
+  const threshold = voteThreshold(game);
+  const nightDeaths = game.deaths.filter((d) => d.phase === 'night' && d.n === day);
+  const standing = useMemo(() => standingHints(game), [game]);
+  const nominating = pick?.key === 'nominate';
+  const openVote = today.find((n) => !n.closed);
+
+  const apply = (h: Hint) => {
+    commit(applyEffects(game, h.effects ?? []));
+    toast(h.action ?? 'Done', { label: 'Undo', run: () => useApp.getState().undo() });
+  };
+
+  // Nominate: tap nominator then nominee in the circle.
+  const startNominate = () =>
+    setPick({
+      key: 'nominate',
+      max: 2,
+      selected: [],
+      prompt: 'Tap the nominator, then the nominee',
+      filter: (s, picked) => {
+        if (picked.length === 0) {
+          if (s.dead && !s.isTraveller) return 'Dead players cannot nominate';
+          if (today.some((n) => n.nominator === s.id && !n.exile)) return 'Already nominated today';
+          return null;
+        }
+        if (today.some((n) => n.nominee === s.id && !n.exile)) return 'Already nominated today';
+        return null;
+      },
+    });
+
+  useEffect(() => {
+    if (nominating && pick!.selected.length === 2) {
+      const [a, b] = pick!.selected;
+      const nominee = game.seats.find((s) => s.id === b);
+      commit(nominate(game, a, b, !!nominee?.isTraveller));
+      setPick(null);
+      buzz(15);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pick?.selected.length, nominating]);
+
+  const beginVote = (n: Nomination) => {
+    const i = game.seats.findIndex((s) => s.id === n.nominee);
+    const order = game.seats.map((_, k) => game.seats[(i + 1 + k) % game.seats.length].id);
+    setVote({ nominationId: n.id, hands: [], cursor: 0, order });
+  };
+
+  if (vote) return <VotePanel game={game} />;
+
+  return (
+    <div className="dock-scroll">
+      <div className="dock-head">
+        <h3 className="grow">Day {day}</h3>
+        <DayTimer />
+      </div>
+      <div className="day-stats">
+        <div>
+          <b>{game.seats.filter((s) => !s.dead).length}</b>
+          <span>alive</span>
+        </div>
+        <div>
+          <b>{threshold}</b>
+          <span>to execute</span>
+        </div>
+        <div>
+          <b>{game.seats.filter((s) => !s.dead || s.ghostVote).length}</b>
+          <span>votes</span>
+        </div>
+      </div>
+      {day > 0 && (
+        <div className="small muted" style={{ margin: '6px 2px 8px' }}>
+          {nightDeaths.length ? `Last night: ${nightDeaths.map((d) => game.seats.find((s) => s.id === d.seatId)?.name).join(', ')} died.` : 'Nobody died last night.'}
+        </div>
+      )}
+      {standing.length > 0 && (
+        <div className="col" style={{ gap: 6, marginBottom: 8 }}>
+          {standing.map((h, i) => (
+            <HintView key={i} hint={h} lookup={lookup} onApply={apply} />
+          ))}
+        </div>
+      )}
+
+      {today.length > 0 && (
+        <div className="noms">
+          {today.map((n) => (
+            <NominationRow key={n.id} game={game} n={n} onBlock={block?.nomination.id === n.id} onVote={() => beginVote(n)} />
+          ))}
+        </div>
+      )}
+      {openVote && <NominationHints game={game} n={openVote} />}
+
+      <div className="dock-foot col" style={{ gap: 8 }}>
+        {nominating ? (
+          <button className="btn block" onClick={() => setPick(null)}>
+            <X size={16} /> Cancel nomination
+          </button>
+        ) : openVote ? (
+          <button className="btn primary big block" onClick={() => beginVote(openVote)}>
+            <Hand size={18} /> Count the votes on {game.seats.find((s) => s.id === openVote.nominee)?.name}
+          </button>
+        ) : (
+          <button className="btn big block" onClick={startNominate} disabled={!!executedToday}>
+            <Megaphone size={18} /> {executedToday ? 'Executed today' : 'New nomination'}
+          </button>
+        )}
+        {block && !executedToday && !openVote && (
+          <button
+            className="btn danger big block"
+            onClick={() => {
+              const target = block.nomination.nominee;
+              const hints = executionHints(game, target);
+              commit(execute(game, target, { nominationId: block.nomination.id }));
+              bell('death');
+              buzz([20, 60, 20]);
+              setAfterExec(hints);
+            }}
+          >
+            <Gavel size={18} /> Execute {game.seats.find((s) => s.id === block.nomination.nominee)?.name} ({block.votes} votes)
+          </button>
+        )}
+        <button className="btn block" onClick={() => setConfirmNight(true)}>
+          <Moon size={17} /> End the day
+        </button>
+      </div>
+
+      <Sheet open={!!afterExec} onClose={() => setAfterExec(null)} title="Executed" footer={<button className="btn primary block" onClick={() => setAfterExec(null)}>Continue</button>}>
+        {afterExec?.length ? (
+          <div className="col">
+            {afterExec.map((h, i) => (
+              <HintView
+                key={i}
+                hint={h}
+                lookup={lookup}
+                onApply={(hh) => {
+                  apply(hh);
+                  setAfterExec(null);
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="muted">Nothing special happens. Announce the execution.</p>
+        )}
+      </Sheet>
+      <Sheet
+        open={confirmNight}
+        onClose={() => setConfirmNight(false)}
+        title={`End day ${day}?`}
+        footer={
+          <>
+            <button className="btn block" onClick={() => setConfirmNight(false)}>
+              Not yet
+            </button>
+            <button
+              className="btn primary block"
+              onClick={() => {
+                setConfirmNight(false);
+                commit(startNight(game));
+                bell('dusk');
+              }}
+            >
+              <Moon size={17} /> Night falls
+            </button>
+          </>
+        }
+      >
+        <p className="muted" style={{ marginTop: 0 }}>
+          {executedToday ? `${game.seats.find((s) => s.id === executedToday.seatId)?.name} was executed today.` : block ? `${game.seats.find((s) => s.id === block.nomination.nominee)?.name} is on the block but has not been executed.` : 'No execution today.'}
+        </p>
+      </Sheet>
+    </div>
+  );
+}
+
+function NominationRow({ game, n, onBlock, onVote }: { game: Game; n: Nomination; onBlock: boolean; onVote: () => void }) {
+  const nm = (id: string) => game.seats.find((s) => s.id === id)?.name ?? '?';
+  return (
+    <div className={`nom-row ${onBlock ? 'block' : ''}`}>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div>
+          <b>{nm(n.nominator)}</b> <span className="muted">{n.exile ? 'exiles' : '→'}</span> <b>{nm(n.nominee)}</b>
+        </div>
+        {n.closed && n.votes.length > 0 && <div className="tiny faint">{n.votes.map(nm).join(', ')}</div>}
+      </div>
+      {n.closed ? (
+        <button className="nom-count" onClick={onVote}>
+          {voteCount(n)}
+          {onBlock && <span className="tag gold">on the block</span>}
+        </button>
+      ) : (
+        <span className="tag">voting…</span>
+      )}
+    </div>
+  );
+}
+
+function NominationHints({ game, n }: { game: Game; n: Nomination }) {
+  const lookup = makeLookup(game.script);
+  const hints = nominationHints(game, n.nominator, n.nominee);
+  if (!hints.length) return null;
+  return (
+    <div className="col" style={{ gap: 6, marginTop: 8 }}>
+      {hints.map((h, i) => (
+        <HintView
+          key={i}
+          hint={h}
+          lookup={lookup}
+          onApply={(hh) => {
+            commit(applyEffects(game, hh.effects ?? []));
+            toast(hh.action ?? 'Done', { label: 'Undo', run: () => useApp.getState().undo() });
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function VotePanel({ game }: { game: Game }) {
+  const { vote, setVote } = useGameUI();
+  const n = game.nominations.find((x) => x.id === vote!.nominationId)!;
+  const [override, setOverride] = useState<number | null>(null);
+  if (!vote || !n) return null;
+  const nm = (id: string) => game.seats.find((s) => s.id === id)?.name ?? '?';
+  const day = n.day;
+  const threshold = voteThreshold(game);
+  const best = Math.max(0, ...game.nominations.filter((x) => x.day === day && x.closed && x.id !== n.id && !x.exile).map(voteCount));
+  const count = override ?? vote.hands.length;
+  const need = Math.max(threshold, best + (best >= threshold ? 1 : 0));
+  const order = vote.order;
+  const cur = order[vote.cursor];
+  const curSeat = game.seats.find((s) => s.id === cur);
+  const canVote = curSeat && (!curSeat.dead || curSeat.ghostVote);
+  const step = (up: boolean) => {
+    if (!cur) return;
+    buzz(up ? 14 : 6);
+    const hands = up ? [...new Set([...vote.hands, cur])] : vote.hands.filter((x) => x !== cur);
+    let k = vote.cursor + 1;
+    // skip players who can't vote
+    while (k < order.length) {
+      const s = game.seats.find((x) => x.id === order[k]);
+      if (s && (!s.dead || s.ghostVote)) break;
+      k++;
+    }
+    setVote({ ...vote, hands, cursor: k });
+  };
+  const finish = () => {
+    const ordered = order.filter((id) => vote.hands.includes(id));
+    commit(closeVote(game, n.id, ordered, override ?? undefined));
+    setVote(null);
+    const c = override ?? ordered.length;
+    toast(c >= need ? `${nm(n.nominee)} is on the block with ${c}` : best >= threshold && c === best ? `Tied at ${c} — nobody is on the block` : `${c} vote${c === 1 ? '' : 's'} — not enough`);
+  };
+  const done = vote.cursor >= order.length;
+  return (
+    <div className="dock-scroll">
+      <div className="dock-head">
+        <h3 className="grow">
+          {nm(n.nominator)} {n.exile ? 'exiles' : 'nominates'} {nm(n.nominee)}
+        </h3>
+        <button className="icon-btn" onClick={() => setVote(null)} aria-label="Cancel vote">
+          <X />
+        </button>
+      </div>
+      <div className="vote-count">
+        <div className={`vc-num ${count >= need ? 'ok' : ''}`}>{count}</div>
+        <div className="small muted">
+          {n.exile ? `${threshold} needed to exile` : best >= threshold ? `${best} to tie, ${best + 1} to beat` : `${threshold} to put on the block`}
+        </div>
+        <div className="row" style={{ gap: 4 }}>
+          <button className="btn small ghost" onClick={() => setOverride(Math.max(0, count - 1))}>
+            −1
+          </button>
+          <button className="btn small ghost" onClick={() => setOverride(count + 1)}>
+            +1
+          </button>
+          {override !== null && (
+            <button className="btn small ghost" onClick={() => setOverride(null)}>
+              <Undo2 size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+      {!done ? (
+        <div className="sweep">
+          <div className="small muted">The hand points at</div>
+          <div className="sweep-name">
+            {nm(cur)}
+            {curSeat?.dead && <span className="tag">{curSeat.ghostVote ? 'ghost vote' : 'no vote'}</span>}
+          </div>
+          <div className="row" style={{ gap: 10, width: '100%' }}>
+            <button className="btn big grow" onClick={() => step(false)}>
+              Hand down
+            </button>
+            <button className="btn primary big grow" onClick={() => step(true)} disabled={!canVote}>
+              <Hand size={18} /> Hand up
+            </button>
+          </div>
+          <div className="tiny faint">Or tap players in the circle to raise/lower hands.</div>
+        </div>
+      ) : (
+        <div className="sweep">
+          <div className="small muted">Every hand has been counted.</div>
+        </div>
+      )}
+      <div className="dock-foot">
+        <button className="btn primary big block" onClick={finish}>
+          <Check size={18} /> {done ? 'Record the vote' : 'Stop here and record'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DayTimer() {
+  const [end, setEnd] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!end) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= end) {
+        bell('dawn');
+        buzz([100, 80, 100]);
+        setEnd(null);
+      }
+    }, 250);
+    return () => clearInterval(t);
+  }, [end]);
+  const left = end ? Math.max(0, Math.ceil((end - now) / 1000)) : 0;
+  return (
+    <>
+      <button className={`chip ${end ? 'on' : ''}`} onClick={() => (end ? setEnd(null) : setOpen(true))}>
+        <Timer size={14} />
+        {end ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Timer'}
+      </button>
+      <Sheet open={open} onClose={() => setOpen(false)} title="Timer">
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          {[1, 2, 3, 5, 8, 10].map((m) => (
+            <button
+              key={m}
+              className="btn"
+              onClick={() => {
+                setEnd(Date.now() + m * 60000);
+                setNow(Date.now());
+                setOpen(false);
+              }}
+            >
+              {m} min
+            </button>
+          ))}
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+export { update };
