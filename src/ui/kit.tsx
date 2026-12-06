@@ -51,7 +51,7 @@ export function CharArt({ c, size, dim }: { c: Character | undefined; size: numb
   if (!c) return null;
   if (!url || err)
     return (
-      <div className={`t-${c.team}`} style={{ width: size, height: size, display: 'grid', placeItems: 'center', fontFamily: 'var(--display)', fontWeight: 700, fontSize: size * 0.38, color: 'var(--team)', opacity: dim ? 0.6 : 1 }}>
+      <div aria-hidden="true" className={`t-${c.team}`} style={{ width: size, height: size, display: 'grid', placeItems: 'center', fontFamily: 'var(--display)', fontWeight: 700, fontSize: size * 0.38, color: 'var(--team)', opacity: dim ? 0.6 : 1 }}>
         {initials(c.name)}
       </div>
     );
@@ -95,7 +95,8 @@ export function Token({
   const name = c?.name ?? '';
   const long = name.length > 13;
   return (
-    <svg viewBox="0 0 100 100" width={size} height={size} className={`token t-${team} ${className ?? ''}`} style={{ display: 'block', overflow: 'visible' }}>
+    // Decorative: whatever holds the token carries its accessible name.
+    <svg aria-hidden="true" viewBox="0 0 100 100" width={size} height={size} className={`token t-${team} ${className ?? ''}`} style={{ display: 'block', overflow: 'visible' }}>
       <circle cx="50" cy="50" r="48" fill={dim ? 'url(#parch-dim)' : 'url(#parch)'} />
       <circle cx="50" cy="50" r="47.5" fill="none" stroke={ring ?? (c ? 'var(--team)' : 'rgba(255,255,255,.25)')} strokeWidth="3" opacity={dim ? 0.5 : 0.95} />
       {c && url && !err ? (
@@ -112,12 +113,13 @@ export function Token({
             setErr(true);
           }}
         />
-      ) : c ? (
-        <text x="50" y={showName ? 52 : 60} textAnchor="middle" fontFamily="Cinzel, serif" fontWeight="700" fontSize="30" fill="#3b2a16">
+      ) : c && !showName ? (
+        // No art: initials, unless the curved caption already names it.
+        <text aria-hidden="true" x="50" y={showName ? 52 : 60} textAnchor="middle" fontFamily="Cinzel, serif" fontWeight="700" fontSize="30" fill="#3b2a16">
           {initials(name)}
         </text>
-      ) : (
-        <text x="50" y="62" textAnchor="middle" fontFamily="Cinzel, serif" fontWeight="700" fontSize="36" fill="#6b5a3e">
+      ) : c ? null : (
+        <text aria-hidden="true" x="50" y="62" textAnchor="middle" fontFamily="Cinzel, serif" fontWeight="700" fontSize="36" fill="#6b5a3e">
           ?
         </text>
       )}
