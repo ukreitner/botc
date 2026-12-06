@@ -95,7 +95,8 @@ export function GameScreen() {
             <span className="phase-name">{phaseLabel(game)}</span>
           </div>
           <div className="tiny muted">
-            {game.script.name} · {alive}/{game.seats.length} alive{game.phase.kind === 'day' ? ` · ${voteThreshold(game)} to execute` : ''}
+            {/* By day the vote threshold matters more than the script name, and both don't fit on a phone. */}
+            {game.phase.kind === 'day' ? `${alive}/${game.seats.length} alive · ${voteThreshold(game)} votes to execute` : `${game.script.name} · ${alive}/${game.seats.length} alive`}
           </div>
         </div>
         <button className="icon-btn" onClick={undo} disabled={!canUndo} aria-label="Undo">

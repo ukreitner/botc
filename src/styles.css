@@ -653,8 +653,8 @@ textarea.input {
 .hand-badge {
   position: absolute;
   left: 50%;
-  top: -18%;
-  transform: translateX(-50%);
+  top: 50%;
+  transform: translate(-50%, -50%);
   background: var(--ok);
   color: #06210f;
   border-radius: 999px;

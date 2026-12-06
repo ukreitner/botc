@@ -2,7 +2,7 @@
 import type { Game } from '../../engine/types';
 import { useOverlay } from '../nav';
 import { layout, useSize } from '../Grimoire';
-import { X, Vote } from 'lucide-react';
+import { X, Vote, UserRound } from 'lucide-react';
 import { phaseLabel, voteCount, voteThreshold } from '../../engine/game';
 import { makeLookup } from '../../engine/data';
 import { CharArt } from '../kit';
@@ -39,7 +39,7 @@ function TownView({ game, onClose }: { game: Game; onClose: () => void }) {
         {w > 0 &&
           game.seats.map((s, i) => (
             <div key={s.id} className={`town-seat ${s.dead ? 'dead' : ''}`} style={{ left: pos[i].x - token / 2, top: pos[i].y - token / 2, width: token, height: token }}>
-              <div className="town-disc">{s.isTraveller && s.character ? <CharArt c={lookup(s.character)} size={token * 0.7} /> : <span>{/^Player \d+$/i.test(s.name) ? i + 1 : s.name.slice(0, 1)}</span>}</div>
+              <div className="town-disc">{s.isTraveller && s.character ? <CharArt c={lookup(s.character)} size={token * 0.7} /> : <span>{/^Player \d+$/i.test(s.name) ? i + 1 : <UserRound size={token * 0.36} strokeWidth={1.6} />}</span>}</div>
               <div className="grim-name" style={{ justifyContent: 'center' }}>
                 {s.name}
               </div>

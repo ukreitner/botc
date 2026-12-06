@@ -64,8 +64,18 @@ export function layout(n: number, w: number, h: number, big = false) {
     return { x: p.x, y: p.y, a: Math.atan2(p.y - (h / 2 - labelH / 2), p.x - w / 2) };
   });
   const spacing = total / Math.max(n, 1);
-  // On the sides of a tall circle neighbours stack vertically: leave room for the name plate.
-  token = Math.min(token, spacing * (big ? 0.8 : 0.74), Math.max(spacing * 0.62, spacing - labelH - 6));
+  // On the sides of a tall circle neighbours stack vertically: leave room for the
+  // name plate and the reminder badge that overlaps the token's top edge.
+  token = Math.min(token, spacing * (big ? 0.8 : 0.74), Math.max(spacing * 0.6, spacing - labelH - 16));
+  // Neighbours that sit roughly above one another need their real vertical gap
+  // to fit a token, its name plate and the badge on the next token's rim.
+  let minDy = Infinity;
+  for (let i = 0; i < n && n > 1; i++) {
+    const a = pos[i];
+    const b = pos[(i + 1) % n];
+    if (Math.abs(a.x - b.x) < token) minDy = Math.min(minDy, Math.abs(a.y - b.y));
+  }
+  if (minDy < Infinity) token = Math.min(token, Math.max(spacing * 0.55, minDy - labelH - 12));
   return { token, pos, rx, ry };
 }
 
@@ -161,7 +171,8 @@ export function Grimoire({
                     )}
                     {d?.selected ? <div className="sel-badge">{d.selected}</div> : null}
                     {d?.hand === 'up' && (
-                      <div className="hand-badge">
+                      // On the rim facing the centre, so it never covers a neighbour's name.
+                      <div className="hand-badge" style={{ left: `${50 - Math.cos(p.a) * 40}%`, top: `${50 - Math.sin(p.a) * 40}%` }}>
                         <Hand size={Math.max(14, token * 0.26)} />
                       </div>
                     )}
