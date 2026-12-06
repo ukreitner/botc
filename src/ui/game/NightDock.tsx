@@ -1,13 +1,13 @@
 // The night: one step at a time, in wake order, with the computed answer,
 // legal targets in the circle, cards to flash, and consequences to confirm.
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Check, ChevronLeft, ChevronRight, Eye, List, SkipForward, Sparkles, Sun, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, Eye, List, SkipForward, Sparkles, Sun, X } from 'lucide-react';
 import type { Card, Game, StepChoice } from '../../engine/types';
 import { GUIDE, makeLookup } from '../../engine/data';
 import { buildNight, type NightStep } from '../../engine/night';
 import { confirmStep, emptyChoice, stepOutcome } from '../../engine/resolve';
 import { applyEffects, markStep, recordShown, startDay, update } from '../../engine/game';
-import { dawnHints, duskHints, holders } from '../../engine/hints';
+import { dawnHints, duskHints, holders, standingHints } from '../../engine/hints';
 import { makeCtx } from '../../rules/ctx';
 import type { Hint } from '../../rules/types';
 import { maxPlayers } from '../../rules/common';
@@ -27,6 +27,8 @@ export function NightDock({ game }: { game: Game }) {
   const firstOpen = steps.find((s) => s.wakes === true && !done.has(s.id) && !skipped.has(s.id));
   const [focusId, setFocusId] = useState<string | null>(null);
   const [list, setList] = useState(false);
+  const [showStanding, setShowStanding] = useState(false);
+  const standing = useMemo(() => standingHints(game).filter((h) => h.level !== 'win'), [game]);
   const focus = steps.find((s) => s.id === focusId) ?? firstOpen ?? steps[steps.length - 1];
 
   // Keep the focus sensible when steps change (e.g. a death adds a Ravenkeeper step).
@@ -89,6 +91,11 @@ export function NightDock({ game }: { game: Game }) {
         <div className="grow center small muted">
           Step {idx + 1} of {waking.length}
         </div>
+        {standing.length > 0 && (
+          <button className={`chip ${showStanding ? 'on' : ''}`} onClick={() => setShowStanding(!showStanding)} aria-label="Standing reminders">
+            <AlertTriangle size={13} /> {standing.length}
+          </button>
+        )}
         <button className="icon-btn" onClick={() => setList(true)} aria-label="Night order">
           <List />
         </button>
@@ -96,6 +103,7 @@ export function NightDock({ game }: { game: Game }) {
           <ChevronRight />
         </button>
       </div>
+      {showStanding && standing.length > 0 && <Hints game={game} hints={standing} />}
       <StepView key={focus.id} game={game} step={focus} isDone={done.has(focus.id)} onAdvance={advance} />
     </div>
   );
@@ -493,6 +501,7 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
         </div>
       )}
 
+      <Hints game={game} hints={outcome.hints.filter((h) => h.level === 'warn' || h.level === 'rule')} />
       {outcome.info && (
         <div className="info-box">
           {reveal ? (
@@ -530,7 +539,7 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
         )}
       </div>
 
-      <Hints game={game} hints={outcome.hints} />
+      <Hints game={game} hints={outcome.hints.filter((h) => h.level !== 'warn' && h.level !== 'rule')} />
       {fxLines.length > 0 && ready && (
         <div className="effects">
           <div className="label" style={{ marginBottom: 4 }}>

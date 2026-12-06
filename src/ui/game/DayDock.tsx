@@ -4,9 +4,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Gavel, Hand, Moon, Timer, Megaphone, X, Check, Undo2 } from 'lucide-react';
 import type { Game, Nomination } from '../../engine/types';
 import { makeLookup } from '../../engine/data';
-import { applyEffects, closeVote, execute, exile, nominate, onTheBlock, startNight, update, voteCount, voteThreshold, voteThresholdFor } from '../../engine/game';
+import { applyEffects, closeVote, execute, exile, nominate, onTheBlock, startNight, update, voteCount, voteThresholdFor } from '../../engine/game';
 import { duskHints, executionDeathHints, executionHints, followUpHints, genericWin, nominationHints, standingHints, voteClosedHints } from '../../engine/hints';
 import type { Hint } from '../../rules/types';
+import { protectionsDetailed } from '../../rules/common';
+import { makeCtx } from '../../rules/ctx';
 import { commit, useApp } from '../../store';
 import { useGameUI } from '../gameUi';
 import { HintView, Sheet, toast } from '../kit';
@@ -21,7 +23,7 @@ export function DayDock({ game }: { game: Game }) {
   const today = game.nominations.filter((n) => n.day === day);
   const block = onTheBlock(game, day);
   const executedToday = game.executions.find((e) => e.day === day);
-  const threshold = voteThreshold(game);
+  const threshold = voteThresholdFor(game, { id: '', day, nominator: '', nominee: '', votes: [], closed: false });
   const nightDeaths = game.deaths.filter((d) => d.phase === 'night' && d.n === day);
   // Win conditions first: they matter more than marker housekeeping.
   const standing = useMemo(() => [...standingHints(game)].sort((a, b) => Number(b.level === 'win') - Number(a.level === 'win')), [game]);
@@ -167,12 +169,34 @@ export function DayDock({ game }: { game: Game }) {
             className="btn danger big block"
             onClick={() => {
               const target = block.nomination.nominee;
-              const hints = executionHints(game, target, block.nomination.id);
-              const next = execute(game, target, { nominationId: block.nomination.id });
+              const victim = game.seats.find((s) => s.id === target)!;
+              const nominationId = block.nomination.id;
+              // Protections (Devil's Advocate, Fool, Tea Lady, Sailor...) apply by default;
+              // the storyteller can still overrule with one tap.
+              let blocking: ReturnType<typeof protectionsDetailed> = [];
+              try {
+                blocking = victim.dead ? [] : protectionsDetailed(makeCtx(game, victim.character ?? '', victim), victim, 'execution', 'execution').filter((p) => p.blocks);
+              } catch (e) {
+                console.error(e);
+              }
+              const hints = executionHints(game, target, nominationId).filter((h) => !(blocking.length && h.action === `${victim.name} survives`));
+              let next = execute(game, target, { nominationId, dies: blocking.length === 0 });
+              if (blocking.length) next = applyEffects(next, blocking.flatMap((p) => p.effects ?? []));
               commit(next);
               bell('death');
               buzz([20, 60, 20]);
-              const triggers = [...hints, ...executionDeathHints(next, target)];
+              const saved: Hint[] = blocking.length
+                ? [
+                    ...blocking.map((p): Hint => ({ level: 'rule', source: p.source, text: p.reason })),
+                    {
+                      level: 'warn',
+                      text: `If the protection should not apply, ${victim.name} dies instead.`,
+                      effects: [{ type: 'execute', seatId: target, insteadOf: target, dies: true, nominationId }],
+                      action: `${victim.name} dies`,
+                    },
+                  ]
+                : [];
+              const triggers = [...saved, ...hints, ...executionDeathHints(next, target)];
               // A pending trigger (Zombuul registering dead, Scarlet Woman, Fool, Devil's Advocate) can
               // undo the win: offer the win only when nothing is left to resolve (the day dock shows it after).
               setAfterExec([...triggers, ...(triggers.some((h) => h.effects?.length) ? [] : genericWin(next).filter((h) => h.level === 'win'))]);

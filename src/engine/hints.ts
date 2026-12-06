@@ -107,6 +107,7 @@ export function voteClosedHints(g: Game, nominationId: string): Hint[] {
 /** Standing checks: win conditions and ongoing reminders. */
 export function standingHints(g: Game): Hint[] {
   const out = run(g, (r, ctx) => r.check?.(ctx));
+  out.push(...orphanedImpairments(g));
   out.push(...genericWin(g));
   return dedupe(out);
 }
@@ -222,4 +223,35 @@ export function dayActionOutcome(game: Game, seat: Seat, entry: DayActionEntry, 
     hints = [{ level: 'warn', text: entry.suppressed }];
   }
   return { effects, hints, suppressed: entry.suppressed };
+}
+
+/**
+ * Drunk/Poisoned reminders whose source character is no longer held by
+ * anyone (Poisoner caught the star pass, Pit-Hag changed them, Snake Charmer
+ * swap...). Their ability can't be keeping the effect going any more.
+ */
+function orphanedImpairments(g: Game): Hint[] {
+  if (g.phase.kind === 'setup' || g.phase.kind === 'over') return [];
+  const lookup = makeLookup(g.script);
+  const held = new Set<string>([...g.fabled]);
+  for (const h of holders(g)) held.add(h.cid);
+  for (const s of g.seats) {
+    if (s.character) held.add(s.character);
+    if (s.perceived) held.add(s.perceived);
+  }
+  const out: Hint[] = [];
+  for (const s of g.seats)
+    for (const r of s.reminders) {
+      if (r.source === 'generic' || held.has(r.source) || !/\b(drunk|poisoned)\b/i.test(r.label)) continue;
+      const c = lookup(r.source);
+      if (!c) continue;
+      out.push({
+        level: 'warn',
+        source: r.source,
+        text: `${s.name} still has the ${c.name}'s “${r.label}”, but nobody is the ${c.name} any more.`,
+        effects: [{ type: 'removeReminder', seatId: s.id, source: r.source, label: r.label }],
+        action: `Remove it`,
+      });
+    }
+  return out;
 }
