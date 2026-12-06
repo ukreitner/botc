@@ -1,0 +1,153 @@
+// Builds the night sheet for the current game: which steps happen tonight,
+// in what order, and whether each one wakes.
+import { GUIDE, makeLookup, OFFICIAL_FIRST_NIGHT, OFFICIAL_OTHER_NIGHT, type GuideEntry } from './data';
+import type { Character, Game, Seat } from './types';
+import { rulesFor } from '../rules/registry';
+import { makeCtx } from '../rules/ctx';
+import type { NightAction } from '../rules/types';
+
+export type StepKind = 'dusk' | 'minionInfo' | 'demonInfo' | 'dawn' | 'character';
+
+export interface NightStep {
+  id: string;
+  kind: StepKind;
+  /** The character whose step this is (for a Drunk-as-Empath, 'empath'). */
+  characterId?: string;
+  /** The seat acting (for character steps). Null for fabled/global steps. */
+  seatId?: string;
+  /** True when the seat only believes it holds this character (Drunk, Lunatic, Marionette). */
+  perceivedOnly?: boolean;
+  order: number;
+  reminder: string;
+  guide?: GuideEntry;
+  /** true, or the reason it does not wake tonight. */
+  wakes: true | string;
+  action?: NightAction;
+}
+
+const MARKER_IDS = new Set(['DUSK', 'MINION_INFO', 'DEMON_INFO', 'DAWN']);
+
+/** Non-traveller player count — drives the 7+ player Minion/Demon info rule. */
+export function townCount(game: Game): number {
+  return game.seats.filter((s) => !s.isTraveller).length;
+}
+
+export function nightOrderIndex(game: Game, first: boolean): (id: string) => number {
+  const lookup = makeLookup(game.script);
+  const explicit = first ? game.script.firstNight : game.script.otherNight;
+  if (explicit?.length) {
+    const map = new Map(explicit.map((id, i) => [id, i + 1]));
+    return (id) => {
+      if (map.has(id)) return map.get(id)!;
+      // Characters missing from an explicit order: fall back to the official
+      // position, scaled into the explicit list.
+      const c = lookup(id);
+      const pos = (first ? c?.firstNight : c?.otherNight) ?? 0;
+      if (!pos) return 0;
+      return 0.5 + (pos / 100) * explicit.length;
+    };
+  }
+  const markerPos: Record<string, number> = first
+    ? { DUSK: 0.1, MINION_INFO: officialPos('MINION_INFO', true), DEMON_INFO: officialPos('DEMON_INFO', true), DAWN: 999 }
+    : { DUSK: 0.1, DAWN: 999 };
+  return (id) => {
+    if (MARKER_IDS.has(id)) return markerPos[id] ?? 0;
+    const c = lookup(id);
+    return (first ? c?.firstNight : c?.otherNight) ?? 0;
+  };
+}
+
+function officialPos(id: string, first: boolean): number {
+  const list = first ? OFFICIAL_FIRST_NIGHT : OFFICIAL_OTHER_NIGHT;
+  return list.indexOf(id) + 1;
+}
+
+/** Build tonight's steps for a game in the night phase (or a preview for night n). */
+export function buildNight(game: Game, n?: number): NightStep[] {
+  const night = n ?? (game.phase.kind === 'night' ? game.phase.n : 1);
+  const first = night === 1;
+  const lookup = makeLookup(game.script);
+  const pos = nightOrderIndex(game, first);
+  const steps: NightStep[] = [];
+
+  const guideFor = (id: string): GuideEntry | undefined => GUIDE[id]?.[first ? 'first' : 'other'];
+
+  // Markers
+  steps.push({ id: 'DUSK', kind: 'dusk', order: pos('DUSK') || 0.1, reminder: '', guide: guideFor('DUSK'), wakes: true });
+  if (first) {
+    const big = townCount(game) >= 7;
+    const why = big ? true : 'Fewer than 7 players — skip Minion & Demon info';
+    const evilSeats = game.seats.some((s) => lookup(s.character ?? '')?.team === 'minion');
+    steps.push({
+      id: 'MINION_INFO',
+      kind: 'minionInfo',
+      order: pos('MINION_INFO'),
+      reminder: 'Wake all Minions. Show them THIS IS THE DEMON and point to the Demon.',
+      guide: guideFor('MINION_INFO'),
+      wakes: why === true && !evilSeats ? 'No Minions in play' : why,
+    });
+    steps.push({
+      id: 'DEMON_INFO',
+      kind: 'demonInfo',
+      order: pos('DEMON_INFO'),
+      reminder: 'Wake the Demon. Show THESE ARE YOUR MINIONS and point to them, then show THESE CHARACTERS ARE NOT IN PLAY with 3 bluffs.',
+      guide: guideFor('DEMON_INFO'),
+      wakes: why,
+    });
+  }
+  steps.push({ id: 'DAWN', kind: 'dawn', order: pos('DAWN') || 999, reminder: '', guide: guideFor('DAWN'), wakes: true });
+
+  const add = (c: Character, seat: Seat | null, perceivedOnly: boolean) => {
+    const order = pos(c.id);
+    if (!order) return;
+    const rules = rulesFor(c.id);
+    const action = first ? rules?.firstNight : rules?.otherNight;
+    const reminder = first ? c.firstNightReminder : c.otherNightReminder;
+    if (!action && !reminder) return;
+    const ctx = makeCtx(game, c.id, seat);
+    let wakes: true | string = true;
+    if (seat?.dead && !rules?.worksWhenDead) wakes = 'Dead';
+    if (wakes === true && action?.wake) {
+      try {
+        wakes = action.wake(ctx);
+      } catch {
+        wakes = true;
+      }
+    }
+    steps.push({
+      id: `${c.id}:${seat?.id ?? 'global'}`,
+      kind: 'character',
+      characterId: c.id,
+      seatId: seat?.id,
+      perceivedOnly,
+      order,
+      reminder,
+      guide: guideFor(c.id),
+      wakes,
+      action,
+    });
+  };
+
+  for (const seat of game.seats) {
+    const actual = seat.character ? lookup(seat.character) : undefined;
+    const perceived = seat.perceived ? lookup(seat.perceived) : undefined;
+    if (perceived && perceived.id !== actual?.id) {
+      add(perceived, seat, true);
+      // The real character may still have its own step (e.g. Lunatic, Marionette don't; Drunk doesn't).
+      if (actual && rulesFor(actual.id)?.[first ? 'firstNight' : 'otherNight']) add(actual, seat, false);
+    } else if (actual) add(actual, seat, false);
+  }
+  for (const f of game.fabled) {
+    const c = lookup(f);
+    if (c) add(c, null, false);
+  }
+
+  steps.sort((a, b) => a.order - b.order);
+  return steps;
+}
+
+/** Steps that still need attention tonight. */
+export function openSteps(game: Game, steps: NightStep[]): NightStep[] {
+  const done = new Set([...(game.night?.done ?? []), ...(game.night?.skipped ?? [])]);
+  return steps.filter((s) => !done.has(s.id) && s.wakes === true);
+}

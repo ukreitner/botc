@@ -1,0 +1,244 @@
+// The contract every character's rules implement.
+//
+// Philosophy: the storyteller is always in charge. Rules never silently
+// change the game. They
+//   * describe what a night step asks for (who to pick, what to show),
+//   * compute the TRUE answer for information abilities and flag every
+//     reason the storyteller might/must deviate (drunk, poisoned,
+//     misregistration, Vortox, jinxes, ...),
+//   * propose Effects (place reminder, queue death, change character, ...)
+//     which the storyteller confirms with one tap, and
+//   * raise Hints at the moments that matter (nominations, executions,
+//     deaths, dawn, dusk) so nothing is forgotten.
+import type { Alignment, Card, Character, DeathCause, Game, Seat, StepChoice, Team } from '../engine/types';
+
+export type HintLevel = 'info' | 'warn' | 'rule' | 'win';
+
+export interface Hint {
+  level: HintLevel;
+  text: string;
+  /** Character id the hint is about (renders its token). */
+  source?: string;
+  /** Effects the storyteller can apply from the hint with one tap. */
+  effects?: Effect[];
+  /** Label for the apply button, e.g. "Mark Ben dead". */
+  action?: string;
+}
+
+export type Effect =
+  | { type: 'reminder'; seatId: string; source: string; label: string }
+  | { type: 'removeReminder'; seatId?: string; source: string; label?: string } // seatId omitted = from everyone
+  | { type: 'kill'; seatId: string; cause: DeathCause; by?: string; /** night: queue until dawn instead of now */ deferred?: boolean }
+  | { type: 'cancelDeath'; seatId: string } // remove a queued (deferred) death
+  | { type: 'revive'; seatId: string }
+  | { type: 'setCharacter'; seatId: string; character: string; /** keep current alignment instead of the new team's default */ keepAlignment?: boolean }
+  | { type: 'setPerceived'; seatId: string; character: string | null }
+  | { type: 'setAlignment'; seatId: string; alignment: Alignment }
+  | { type: 'ghostVote'; seatId: string; has: boolean }
+  | { type: 'memory'; key: string; value: unknown }
+  | { type: 'win'; winner: Alignment; reason: string }
+  | { type: 'log'; text: string; seats?: string[] }
+  | { type: 'addBluff'; character: string };
+
+export interface ChooseSpec {
+  /** Number of players to pick (max). 0 = none. */
+  players?: number;
+  /** Minimum players required (defaults to `players`). Use 0 for "may choose". */
+  minPlayers?: number;
+  /** Number of characters to pick from a list. */
+  characters?: number;
+  /** Which characters may be picked (defaults to script characters). */
+  characterPool?: (ctx: RuleCtx) => string[];
+  /** Returns null if the seat is a legal pick, or a short reason it isn't. */
+  playerFilter?: (ctx: RuleCtx, seat: Seat, picked: Seat[]) => string | null;
+  /** Prompt shown above the picker ("Who does the Poisoner choose?"). */
+  prompt?: string;
+  /** Offer a yes/no toggle (e.g. "Does the Gambler/Slayer use it?") */
+  yesNo?: { prompt: string; yes?: string; no?: string };
+}
+
+/** A computed piece of information to give a player. */
+export interface InfoResult {
+  /** Headline, e.g. "Show 1 finger", "Nod YES", "Show the Monk token and point at Ana & Ben". */
+  headline: string;
+  /** Short explanation of how it was computed. */
+  detail?: string;
+  /** Pre-filled card(s) to show. */
+  cards?: Card[];
+  /** Reasons the storyteller may or must give something else. */
+  caveats?: Hint[];
+  /** Effects to apply when the storyteller confirms this info (e.g. Washerwoman's Townsfolk/Wrong reminders). */
+  effects?: Effect[];
+}
+
+export interface NightAction {
+  /**
+   * Should the holder wake? Return true, or a string explaining why not
+   * (shown greyed out in the night list). Default: wakes if alive (or the
+   * ability works when dead per `worksWhenDead`).
+   */
+  wake?: (ctx: RuleCtx) => true | string;
+  /** What to pick. */
+  choose?: ChooseSpec;
+  /** Computed info / answer, given the current choice. */
+  info?: (ctx: RuleCtx, choice: StepChoice) => InfoResult | null;
+  /** Effects proposed when the step is confirmed with this choice. */
+  resolve?: (ctx: RuleCtx, choice: StepChoice) => Effect[];
+  /** Warnings/notes about this choice (e.g. "Ben is Safe – the Imp's kill fails"). */
+  hints?: (ctx: RuleCtx, choice: StepChoice) => Hint[];
+  /** Cards to offer as quick buttons (even without computing info). */
+  cards?: (ctx: RuleCtx, choice: StepChoice) => Card[];
+}
+
+export interface SetupTask {
+  id: string;
+  /** e.g. "Choose the Fortune Teller's red herring" */
+  label: string;
+  choose: ChooseSpec;
+  /** Suggested default choice (random legal option is fine). */
+  suggest?: (ctx: RuleCtx) => StepChoice | null;
+  resolve: (ctx: RuleCtx, choice: StepChoice) => Effect[];
+  /** True if this task is already satisfied (e.g. token already placed). */
+  done?: (ctx: RuleCtx) => boolean;
+}
+
+export interface DayAction {
+  id: string;
+  label: string; // "Slayer shot"
+  /** Whether this can be used now; string = reason not. */
+  available?: (ctx: RuleCtx) => true | string;
+  choose?: ChooseSpec;
+  resolve: (ctx: RuleCtx, choice: StepChoice) => Effect[];
+  hints?: (ctx: RuleCtx, choice: StepChoice) => Hint[];
+}
+
+export interface Distribution {
+  townsfolk: number;
+  outsider: number;
+  minion: number;
+  demon: number;
+}
+
+export interface AbilityRules {
+  id: string;
+  /** Wakes / acts while dead (e.g. Ravenkeeper on death, Zombuul...). Default false. */
+  worksWhenDead?: boolean;
+  firstNight?: NightAction;
+  otherNight?: NightAction;
+  /** Setup modifiers to the bag distribution, given player count. */
+  distribution?: (d: Distribution, players: number) => Distribution;
+  /** Things the storyteller must do before night 1 (red herring, Drunk's character, ...). */
+  setup?: SetupTask[];
+  /**
+   * Can a player who holds this character be given a different "perceived"
+   * character (Drunk/Lunatic/Marionette)? Returns the pool of characters the
+   * player may think they are.
+   */
+  perceivedPool?: (ctx: RuleCtx) => string[];
+  /** Day abilities the storyteller can trigger (Slayer shot, ...). */
+  day?: DayAction[];
+  /** Hints when someone is nominated. ctx.seat = holder of this character. */
+  onNominate?: (ctx: RuleCtx, nominatorId: string, nomineeId: string) => Hint[];
+  /** Hints when a player is executed (or about to be). */
+  onExecute?: (ctx: RuleCtx, executedId: string) => Hint[];
+  /** Hints when a player dies (any cause). */
+  onDeath?: (ctx: RuleCtx, deadId: string, cause: DeathCause) => Hint[];
+  /** Hints at dawn (after deaths resolved). */
+  atDawn?: (ctx: RuleCtx) => Hint[];
+  /** Hints at dusk (start of a night). Include reminder cleanup here via effects. */
+  atDusk?: (ctx: RuleCtx) => Hint[];
+  /** Ongoing win-condition / state check, evaluated after every change. */
+  check?: (ctx: RuleCtx) => Hint[];
+  /**
+   * Reminder lifetime: labels that should be removed automatically at the
+   * given moment. 'dusk' = start of next night, 'dawn' = end of night.
+   */
+  expires?: Record<string, 'dusk' | 'dawn'>;
+  /**
+   * Protection this character's holder grants (Monk, Soldier, Innkeeper,
+   * Tea Lady, Fool, Lighthouse Keeper...). ctx.seat = the protector's seat.
+   * Return a short reason if `target` would not die from this kind of death,
+   * else null. The engine asks every in-play character before proposing a
+   * death, and shows the reasons as hints (the storyteller decides).
+   */
+  protects?: (ctx: RuleCtx, target: Seat, kind: 'demon' | 'night' | 'execution' | 'day', by: string) => string | null;
+  /** How this character registers by default to info abilities (Spy/Recluse handled by helpers). */
+  misregisters?: boolean;
+  /** Storyteller tips shown in the reference sheet and seat sheet. */
+  tips?: string[];
+}
+
+/** Everything a rule needs to look at. Built by the engine; pure & read-only. */
+export interface RuleCtx {
+  game: Game;
+  /** The seat holding the character whose rule is running (null for fabled/global). */
+  seat: Seat | null;
+  /** The character id whose rule is running. */
+  characterId: string;
+  /** Night number (current night or day number). */
+  n: number;
+  isFirstNight: boolean;
+  char: (id: string | null | undefined) => Character | undefined;
+  h: Helpers;
+}
+
+export interface Helpers {
+  seatById(id: string): Seat | undefined;
+  name(id: string): string; // seat name
+  charName(id: string | null | undefined): string;
+  team(seat: Seat): Team | undefined; // actual team of the seat's character
+  /** All seats in clockwise order (players only, travellers included). */
+  seats(): Seat[];
+  alive(): Seat[];
+  /** Seats holding character id (actual). */
+  holders(characterId: string): Seat[];
+  /** True if the character is held by any seat (alive or dead). */
+  inPlay(characterId: string): boolean;
+  /** True if any alive seat holds it. */
+  aliveInPlay(characterId: string): boolean;
+  /** Alive neighbours (skipping dead), optionally skipping extra seats (Stowaway). */
+  aliveNeighbours(seat: Seat, opts?: { skip?: (s: Seat) => boolean }): [Seat, Seat] | null;
+  /** Immediate neighbours (dead or alive), optionally skipping. */
+  neighbours(seat: Seat, opts?: { skip?: (s: Seat) => boolean }): [Seat, Seat] | null;
+  /** Clockwise distance from a to b in seats (optionally skipping seats). */
+  clockwise(a: Seat, b: Seat, opts?: { skip?: (s: Seat) => boolean }): Seat[]; // seats strictly between, clockwise from a to b
+  isEvil(seat: Seat): boolean;
+  isGood(seat: Seat): boolean;
+  /** True if the seat's ability is impaired: drunk/poisoned reminders, is the Drunk, etc. */
+  isDrunkOrPoisoned(seat: Seat): boolean;
+  /** Reasons a seat is impaired (for caveat text). */
+  impairments(seat: Seat): string[];
+  /** Could this seat register as something it isn't (Spy, Recluse, ...)? Returns a description or null. */
+  misregistration(seat: Seat): string | null;
+  /** True if a reminder (source/label, label case-insensitive) sits on the seat. */
+  hasReminder(seat: Seat, source: string, label?: string): boolean;
+  /** Seats carrying a given reminder. */
+  withReminder(source: string, label?: string): Seat[];
+  /** Is the Vortox (alive, sober) in play – townsfolk info must be false. */
+  vortoxActive(): boolean;
+  /** Info caveats for a townsfolk info ability held by ctx.seat (drunk/poison/vortox). */
+  infoCaveats(seat: Seat): Hint[];
+  /** Characters on the script, by team. */
+  scriptCharacters(team?: Team): string[];
+  /** Characters in play (actual characters of seats). */
+  inPlayCharacters(): string[];
+  /** Characters on the script NOT in play. */
+  notInPlay(team?: Team): string[];
+  /** Deaths recorded this night (applied + queued). */
+  diedTonight(): Seat[];
+  /** Executions of a given day (default: the most recent day). */
+  executedOn(day?: number): Seat | null;
+  /** Last choice this character made on a previous night (by step id). */
+  lastChoice(characterId: string, seatId?: string): StepChoice | null;
+  /** Cards shown to a seat on a given night. */
+  shownTo(seatId: string, night: number): Card[];
+  /** Random pick helper (deterministic per call site is fine). */
+  pick<T>(arr: T[]): T | undefined;
+  /** Memory get/key helpers */
+  mem<T = unknown>(key: string): T | undefined;
+  /** Demon seats (actual demon team). */
+  demons(): Seat[];
+  minions(): Seat[];
+  /** Number of alive players excluding travellers? (no: all alive incl. travellers) */
+  aliveCount(): number;
+}
