@@ -266,6 +266,20 @@ export interface AbilityRules {
    * ctx.seat = holder. (Scarlet Woman, Zombuul, Mastermind, Lil' Monsta, Heretic, Mayor...)
    */
   modifyWin?: (ctx: RuleCtx, win: GenericWin) => Hint | null | undefined;
+  /**
+   * Rewrite ANOTHER character's night choice before it resolves (Wrecker
+   * redirecting a Fortune Teller's pick). ctx.seat = holder of this
+   * character; `actor` = the seat whose step is running. Return the choice to
+   * resolve plus hints for the storyteller, or null for no change.
+   */
+  redirectChoice?: (ctx: RuleCtx, characterId: string, actor: Seat | null, choice: StepChoice) => { choice: StepChoice; hints: Hint[] } | null;
+  /**
+   * React to ANOTHER character's night choice (Goon: the first player to
+   * choose them is drunk). ctx.seat = holder of this character; `actor` = the
+   * seat whose step is running. `cancel` drops that step's effects (except
+   * memory/log bookkeeping); `effects` are added either way.
+   */
+  chosenBy?: (ctx: RuleCtx, characterId: string, actor: Seat | null, choice: StepChoice) => { effects: Effect[]; hints: Hint[]; cancel?: boolean } | null;
   /** Storyteller tips shown in the reference sheet and seat sheet. */
   tips?: string[];
 }

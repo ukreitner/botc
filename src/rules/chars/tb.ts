@@ -1,7 +1,7 @@
 // Trouble Brewing.
 import type { Card, Seat, StepChoice } from '../../engine/types';
 import type { AbilityRules, Effect, Hint, InfoResult, RuleCtx } from '../types';
-import { caveats, choosePlayers, isImpaired, moveReminder, notSelf, numberInfo, proposeDeath, protections, target, yesNoInfo } from '../common';
+import { caveats, choosePlayers, isImpaired, moveReminder, notSelf, numberInfo, proposeDeath, protections, seatCountHidden, target, yesNoInfo } from '../common';
 
 // ---------------------------------------------------------------------------
 // Local helpers
@@ -71,7 +71,9 @@ function used(ctx: RuleCtx, key: string, seat: Seat): boolean {
 // Information abilities
 
 function chef(ctx: RuleCtx): InfoResult | null {
-  const seats = ctx.h.seats();
+  // A Stowaway's seat is empty for seat counting (Salt & Lantern).
+  const hidden = ctx.h.seats().filter(seatCountHidden(ctx));
+  const seats = ctx.h.seats().filter((s) => !hidden.includes(s));
   if (seats.length < 2) return null;
   const pairs = (evil: (s: Seat) => boolean) => {
     const out: string[] = [];
@@ -90,13 +92,14 @@ function chef(ctx: RuleCtx): InfoResult | null {
     const mis = seats.filter((s) => mayRegisterGood(ctx, s) || mayRegisterEvil(ctx, s));
     cav.push({ level: 'info', source: mis[0]?.character ?? undefined, text: `${mis.map((s) => who(ctx, s)).join(', ')} may misregister: any number from ${low} to ${high} is also legal.` });
   }
-  return numberInfo(truth.length, truth.length ? `Evil pairs: ${truth.join(', ')}` : 'No two evil players sit next to each other.', cav);
+  const skipped = hidden.length ? ` (skipping ${hidden.map((s) => s.name).join(' & ')}, Stowaway)` : '';
+  return numberInfo(truth.length, (truth.length ? `Evil pairs: ${truth.join(', ')}` : 'No two evil players sit next to each other.') + skipped, cav);
 }
 
 function empath(ctx: RuleCtx): InfoResult | null {
   const me = ctx.seat;
   if (!me) return null;
-  const nb = ctx.h.aliveNeighbours(me);
+  const nb = ctx.h.aliveNeighbours(me, { skip: seatCountHidden(ctx) });
   if (!nb) return null;
   const n = nb.filter((s) => ctx.h.isEvil(s)).length;
   const cav = baseCaveats(ctx);
@@ -104,7 +107,8 @@ function empath(ctx: RuleCtx): InfoResult | null {
     if (mayRegisterEvil(ctx, s)) cav.push(misregCaveat(s, `${who(ctx, s)} may register as evil — ${n + 1} is also legal.`));
     if (mayRegisterGood(ctx, s)) cav.push(misregCaveat(s, `${who(ctx, s)} may register as good — ${n - 1} is also legal.`));
   }
-  return numberInfo(n, `Alive neighbours: ${nb[0].name} and ${nb[1].name}`, cav);
+  const hidden = ctx.h.seats().filter(seatCountHidden(ctx));
+  return numberInfo(n, `Alive neighbours: ${nb[0].name} and ${nb[1].name}${hidden.length ? ` (skipping ${hidden.map((s) => s.name).join(' & ')}, Stowaway)` : ''}`, cav);
 }
 
 const TEAM_WORD = { townsfolk: 'Townsfolk', outsider: 'Outsider', minion: 'Minion' } as const;
@@ -179,19 +183,33 @@ function becomeDemon(ctx: RuleCtx, s: Seat, demon: string, atNight: boolean): Ef
   return out;
 }
 
+/** The Minion who must catch the star pass (sober Scarlet Woman at 5+ alive, or the only alive Minion). */
+function forcedStarPass(ctx: RuleCtx, imp: Seat): Seat | null {
+  const minions = ctx.h.minions().filter((s) => !s.dead && s.id !== imp.id);
+  const sw = minions.find((s) => s.character === 'scarletwoman' && !ctx.h.isDrunkOrPoisoned(s));
+  if (sw && aliveResidents(ctx) >= 5) return sw;
+  return minions.length === 1 ? minions[0] : null;
+}
+
+/** The Scarlet Woman night step already showed this seat YOU ARE + Imp tonight. */
+function toldTonight(ctx: RuleCtx, s: Seat): boolean {
+  return (ctx.game.shown ?? []).some((x) => x.night === ctx.n && x.seatId === s.id && x.card.kind === 'youAre' && (x.card.characters ?? []).includes('imp'));
+}
+
 function starPassHints(ctx: RuleCtx, imp: Seat): Hint[] {
   const minions = ctx.h.minions().filter((s) => !s.dead && s.id !== imp.id);
   if (!minions.length)
     return [{ level: 'warn', text: 'Star pass, but no Minion is alive: nobody becomes the Imp.' }];
-  const sw = minions.find((s) => s.character === 'scarletwoman' && !ctx.h.isDrunkOrPoisoned(s));
-  if (sw && aliveResidents(ctx) >= 5)
+  const forced = forcedStarPass(ctx, imp);
+  if (forced)
     return [
       {
         level: 'rule',
-        source: 'scarletwoman',
-        text: `Star pass: ${sw.name} (Scarlet Woman) becomes the Imp (5+ alive). Wake them: YOU ARE + Imp.`,
-        effects: becomeDemon(ctx, sw, 'imp', true),
-        action: `${sw.name} becomes the Imp`,
+        source: forced.character ?? undefined,
+        text:
+          forced.character === 'scarletwoman' && aliveResidents(ctx) >= 5
+            ? `Star pass: ${forced.name} (Scarlet Woman) becomes the Imp (5+ alive) when you tap Done. Wake them: YOU ARE + Imp.`
+            : `Star pass: ${who(ctx, forced)}, the only alive Minion, becomes the Imp when you tap Done. Wake them: YOU ARE + Imp.`,
       },
     ];
   return [
@@ -461,6 +479,21 @@ export const rules: AbilityRules[] = [
       const master = ctx.h.withReminder('butler', 'Master')[0];
       return master ? [{ level: 'info', text: `${me.name} (Butler) may only vote if ${master.name} votes too.` }] : [];
     },
+    onVoteClosed: (ctx, n) => {
+      const me = ctx.seat;
+      if (!me || me.dead || n.exile || isImpaired(ctx) || !n.votes.includes(me.id)) return [];
+      const master = ctx.h.withReminder('butler', 'Master')[0];
+      if (!master || n.votes.includes(master.id)) return [];
+      const count = (n.voteCount ?? n.votes.length) - 1;
+      return [
+        {
+          level: 'warn',
+          text: `${me.name} (Butler) voted but their Master ${master.name} did not: the Butler's vote does not count (${count} vote${count === 1 ? '' : 's'}).`,
+          effects: [{ type: 'setVoteCount', nominationId: n.id, count }],
+          action: `Count ${count} vote${count === 1 ? '' : 's'}`,
+        },
+      ];
+    },
   },
   {
     id: 'drunk',
@@ -607,14 +640,15 @@ export const rules: AbilityRules[] = [
         if (t.id === me.id) {
           // Star pass: the Imp dies now (so only one Imp exists), unless protected.
           if (protections(ctx, me, 'demon', 'imp').length) return out;
-          return [...out, { type: 'kill', seatId: me.id, cause: 'demon', by: 'imp' }];
+          const heir = forcedStarPass(ctx, me);
+          return [...out, { type: 'kill', seatId: me.id, cause: 'demon', by: 'imp' }, ...(heir ? becomeDemon(ctx, heir, 'imp', true) : [])];
         }
         return [...out, ...proposeDeath(ctx, t, 'demon').effects];
       },
       hints: (ctx, c) => {
         const me = ctx.seat;
         const out: Hint[] = [];
-        if (me && ctx.h.hasReminder(me, 'scarletwoman', 'Is The Demon') && !ctx.h.mem(`imp:told:${me.id}`))
+        if (me && ctx.h.hasReminder(me, 'scarletwoman', 'Is The Demon') && !ctx.h.mem(`imp:told:${me.id}`) && !toldTonight(ctx, me))
           out.push({ level: 'rule', text: `${me.name} became the Imp today (Scarlet Woman): show YOU ARE + Imp first.` });
         const t = target(ctx, c);
         if (!me || !t) return out;
@@ -627,7 +661,7 @@ export const rules: AbilityRules[] = [
         }
         return [...out, ...proposeDeath(ctx, t, 'demon').hints];
       },
-      cards: (ctx) => (ctx.seat && ctx.h.hasReminder(ctx.seat, 'scarletwoman', 'Is The Demon') ? [{ kind: 'youAre', characters: ['imp'] }] : []),
+      cards: (ctx) => (ctx.seat && ctx.h.hasReminder(ctx.seat, 'scarletwoman', 'Is The Demon') && !toldTonight(ctx, ctx.seat) ? [{ kind: 'youAre', characters: ['imp'] }] : []),
     },
     tips: ['Choosing a dead player is allowed: nothing happens.', 'If the Imp kills themself, a Minion becomes the Imp (the Scarlet Woman if 5+ alive) and does not kill again tonight.'],
   },

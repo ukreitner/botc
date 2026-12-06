@@ -96,7 +96,8 @@ export function voteThreshold(g: Game): number {
  */
 export function voteThresholdFor(g: Game, nomination: Nomination): number {
   let t = voteThreshold(g);
-  if (nomination.exile) return t;
+  // Exiles: half of all players, alive and dead (rounded up); no hooks.
+  if (nomination.exile) return Math.ceil(g.seats.length / 2);
   for (const h of rulesHolders(g)) {
     if (!h.rules.voteThreshold) continue;
     try {
@@ -385,6 +386,17 @@ export function nominate(g: Game, nominator: string, nominee: string, exile = fa
   });
 }
 
+/** Exile a traveller: they die (not an execution). Marked in memory['exiled:<seatId>']. */
+export function exile(g: Game, seatId: string): Game {
+  return update(g, (d) => {
+    const s = seatOf(d, seatId);
+    if (!s) return;
+    d.memory[`exiled:${seatId}`] = true;
+    if (!s.dead) kill(d, seatId, 'other');
+    log(d, `${s.name} was exiled`, 'execution', [seatId]);
+  });
+}
+
 export function voteCount(n: Nomination): number {
   return n.voteCount ?? n.votes.length;
 }
@@ -447,6 +459,9 @@ function doExecute(d: Game, seatId: string, opts: { dies?: boolean; nominationId
   const s = seatOf(d, seatId);
   if (!s) return;
   d.executions.push({ day, seatId, died: dies && !s.dead, nominationId: opts.nominationId });
+  // An execution outside a vote (Virgin...) ends the day: a pending vote never happens.
+  if (!opts.nominationId && d.phase.kind === 'day')
+    for (const n of d.nominations) if (n.day === day && !n.closed && !n.exile) n.closed = true;
   if (dies && !s.dead) kill(d, seatId, 'execution', opts.by);
   else log(d, `${s.name} was executed${s.dead ? ' (already dead)' : ' but did not die'}`, 'execution', [seatId]);
 }

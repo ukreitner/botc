@@ -4,7 +4,7 @@ import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
 import { deathHints, standingHints } from '../../engine/hints';
 import { execute, closeVote, nominate, kill, update } from '../../engine/game';
-import { adjustedDistribution } from '../../engine/setup';
+import { adjustedDistribution, checkBag } from '../../engine/setup';
 import type { Game } from '../../engine/types';
 import type { StepChoice } from '../../engine/types';
 
@@ -141,9 +141,18 @@ describe('Atheist', () => {
     const { a, ctx } = dayAction(g, 'atheist', 'Ana', 'atheist:executeST');
     expect(a.resolve(ctx, ch())).toEqual([expect.objectContaining({ type: 'win', winner: 'good' })]);
   });
+  it('no Demon to wake: Demon info is skipped', () => {
+    const g = toNight(g0([['Ana', 'atheist'], ['Ben', 'monk'], ['Cat', 'chef'], ['Dan', 'empath'], ['Eve', 'washerwoman'], ['Fay', 'fisherman'], ['Gus', 'farmer']]), 1);
+    expect(steps(g).find((s) => s.id === 'DEMON_INFO')!.wakes).toMatch(/No Demon/);
+  });
 });
 
 describe('Balloonist', () => {
+  it('[+0 or +1 Outsider]: both bags are legal', () => {
+    const plus0 = ['balloonist', 'monk', 'chef', 'empath', 'washerwoman', 'poisoner', 'imp'];
+    expect(checkBag(SCRIPT, 7, plus0).problems).toEqual([]);
+    expect(checkBag(SCRIPT, 7, ['balloonist', 'monk', 'chef', 'empath', 'recluse', 'poisoner', 'imp']).problems).toEqual([]);
+  });
   const base: SeatSpec[] = [['Ana', 'balloonist'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'recluse']];
   it('next night must be a different type', () => {
     let g = toNight(g0(base), 1);
@@ -384,6 +393,8 @@ describe('Magician & Poppy Grower evil info', () => {
   it('Poppy Grower suppresses evil info; reveal when they die', () => {
     let g = toNight(g0([['Ana', 'poppygrower'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath'], ['Fay', 'chef'], ['Gus', 'butler']]), 1);
     expect(rulesFor('poppygrower')!.evilInfo!(ctxOf(g, 'poppygrower', 'Ana'), 'demonInfo')[0].level).toBe('rule');
+    expect(steps(g).find((s) => s.id === 'MINION_INFO')!.wakes).toMatch(/Poppy Grower/);
+    expect(steps(g).find((s) => s.id === 'DEMON_INFO')!.wakes).toMatch(/Poppy Grower/);
     g = toDay(g, 1);
     expect(steps(toNight(g, 2)).find((s) => s.characterId === 'poppygrower')!.wakes).not.toBe(true);
     g = update(g, (d) => kill(d, d.seats[0].id, 'execution'));

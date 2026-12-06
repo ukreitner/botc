@@ -322,6 +322,7 @@ export const rules: AbilityRules[] = [
           if (!m) return [];
           return [
             { type: 'memory', key: `alchemist:minion:${me(ctx).id}`, value: m },
+            { type: 'log', text: `${me(ctx).name} (Alchemist) has the ${ctx.h.charName(m)} ability`, seats: [me(ctx).id] },
             { type: 'removeReminder', seatId: me(ctx).id, source: 'alchemist', label: 'Is The Alchemist' },
             { type: 'reminder', seatId: me(ctx).id, source: 'alchemist', label: 'Is The Alchemist' },
           ];
@@ -417,6 +418,7 @@ export const rules: AbilityRules[] = [
         done: (ctx) => !!(ctx.h.mem<AmnesiacAbility>(amnesiacKey(me(ctx)))?.character || ctx.h.mem<AmnesiacAbility>(amnesiacKey(me(ctx)))?.text),
         resolve: (ctx, c) => [
           { type: 'memory', key: amnesiacKey(me(ctx)), value: { character: c.characters[0], text: c.note } },
+          { type: 'log', text: `${me(ctx).name} (Amnesiac) has ${c.characters[0] ? `the ${ctx.h.charName(c.characters[0])} ability` : `the ability "${c.note ?? '?'}"`}`, seats: [me(ctx).id] },
           { type: 'removeReminder', seatId: me(ctx).id, source: 'amnesiac', label: '?' },
           { type: 'reminder', seatId: me(ctx).id, source: 'amnesiac', label: '?' },
         ],
@@ -958,6 +960,8 @@ export const rules: AbilityRules[] = [
       if (s.dead || isImpaired(ctx)) return [];
       return [{ level: 'rule', text: `Poppy Grower (${s.name}) is alive: skip this — Minions and Demon don't learn each other. The Demon still gets bluffs.` }];
     },
+    // Info suppression: while the Poppy Grower has their ability, Minion & Demon info don't happen (bluffs come at the Poppy Grower's step).
+    evilInfoWakes: (ctx) => (me(ctx).dead || isImpaired(ctx) ? undefined : `Poppy Grower (${me(ctx).name}) has their ability — skip; the Demon gets bluffs at the Poppy Grower step`),
     tips: ['If the Poppy Grower has their ability, the Spy and Widow do not see the Grimoire.'],
   },
 
@@ -1069,7 +1073,7 @@ function balloonistNight(): NightAction {
       }
       return {
         headline: `Point to ${t.name}`,
-        detail: `${t.name} is a ${typeName(ctx.h.team(t))}${last ? ` (last night: ${typeName(last as Team)})` : ''}.`,
+        detail: `${t.name} is ${/^[AEIOU]/i.test(typeName(ctx.h.team(t))) ? 'an' : 'a'} ${typeName(ctx.h.team(t))}${last ? ` (last night: ${typeName(last as Team)})` : ''}.`,
         caveats: infoCaveats(ctx),
       };
     },

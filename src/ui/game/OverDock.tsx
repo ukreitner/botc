@@ -1,11 +1,9 @@
 import { RotateCcw, Users } from 'lucide-react';
 import type { Game } from '../../engine/types';
-import { createGame, update } from '../../engine/game';
 import { useApp } from '../../store';
 import { useNav } from '../nav';
 
 export function OverDock({ game }: { game: Game }) {
-  const saveNewGame = useApp((s) => s.saveNewGame);
   const undo = useApp((s) => s.undo);
   const go = useNav((s) => s.go);
   const p = game.phase.kind === 'over' ? game.phase : null;
@@ -17,15 +15,14 @@ export function OverDock({ game }: { game: Game }) {
         <div className="small">{p?.reason}</div>
       </div>
       <div className="small muted center" style={{ margin: '8px 0 14px' }}>
-        {days} day{days === 1 ? '' : 's'} · {game.deaths.length} deaths · {game.executions.length} executions
+        {days} day{days === 1 ? '' : 's'} · {game.deaths.length} death{game.deaths.length === 1 ? '' : 's'} · {game.executions.length} execution{game.executions.length === 1 ? '' : 's'}
       </div>
       <div className="col" style={{ gap: 8 }}>
         <button
           className="btn primary big block"
           onClick={() => {
-            const g = update(createGame(game.script, game.seats.filter((s) => !s.isTraveller).map((s) => s.name)), () => {});
-            saveNewGame(g);
-            go('game');
+            useNav.setState({ newGamePreset: { script: game.script, names: game.seats.filter((s) => !s.isTraveller).map((s) => s.name) } });
+            go('new');
           }}
         >
           <Users size={18} /> Same players, new game

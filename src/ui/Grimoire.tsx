@@ -63,7 +63,9 @@ export function layout(n: number, w: number, h: number, big = false) {
     // direction from the centre, used to fan reminders inward
     return { x: p.x, y: p.y, a: Math.atan2(p.y - (h / 2 - labelH / 2), p.x - w / 2) };
   });
-  token = Math.min(token, (total / Math.max(n, 1)) * (big ? 0.8 : 0.74));
+  const spacing = total / Math.max(n, 1);
+  // On the sides of a tall circle neighbours stack vertically: leave room for the name plate.
+  token = Math.min(token, spacing * (big ? 0.8 : 0.74), Math.max(spacing * 0.62, spacing - labelH - 6));
   return { token, pos, rx, ry };
 }
 

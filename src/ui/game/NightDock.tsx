@@ -223,7 +223,8 @@ function EvilInfoView({ game, step, isDone, onAdvance }: { game: Game; step: Nig
   for (const h of holders(game)) {
     if (!h.rules.evilInfo) continue;
     try {
-      hints.push(...h.rules.evilInfo(makeCtx(game, h.cid, h.seat), which).map((x) => ({ source: h.cid, ...x })));
+      // Several holders of one character (Legion, Village Idiot) give the same hint once.
+      for (const x of h.rules.evilInfo(makeCtx(game, h.cid, h.seat), which)) if (!hints.some((y) => y.text === x.text)) hints.push({ source: h.cid, ...x });
     } catch (e) {
       console.error(e);
     }
@@ -423,7 +424,7 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
         <div className="grow" style={{ minWidth: 0 }}>
           <h3>{c?.name}</h3>
           <div className="small">
-            {seat ? <b>{seat.name}</b> : <span className="muted">Fabled</span>}
+            {seat ? <b>{seat.name}</b> : <span className="muted">{c?.team === 'fabled' || c?.team === 'loric' ? 'Fabled' : 'No seat — storyteller token'}</span>}
             {step.perceivedOnly && actual && <span className="tag warn">really the {actual.name}</span>}
             {step.via && <span className="tag gold">{lookup(step.via)?.name} with this ability</span>}
             {seat?.dead && <span className="tag">dead</span>}

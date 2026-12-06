@@ -4,7 +4,7 @@ import { closeVote, execute, nominate, update } from '../../engine/game';
 import { executionHints, nominationHints, standingHints, deathHints, voteClosedHints } from '../../engine/hints';
 import { applyEffects } from '../../test/util';
 import { demonNoKillKey, maxPlayers } from '../common';
-import { adjustedDistribution } from '../../engine/setup';
+import { adjustedDistribution, checkBag } from '../../engine/setup';
 import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
 import type { Game } from '../../engine/types';
@@ -153,6 +153,11 @@ describe("Lil' Monsta (seatless token)", () => {
     expect(dist(base(), ['lilmonsta'], 7)).toEqual({ townsfolk: 5, outsider: 0, minion: 2, demon: 0 });
   });
 
+  it('takes no seat in the bag: 7 players = Lil\' Monsta + 2 Minions + 5 Townsfolk', () => {
+    const chk = checkBag(base().script, 7, ['lilmonsta', 'poisoner', 'scarletwoman', 'empath', 'chef', 'monk', 'mayor', 'soldier']);
+    expect(chk.problems).toEqual([]);
+  });
+
   it('babysitter gets Is The Demon, moves each night; kill blocked when babysitter is poisoned', () => {
     let g = toNight(base(), 1);
     g = resolve(g, stepFor(g, 'lilmonsta'), { targets: ids(g, 'A') });
@@ -290,6 +295,8 @@ describe('Riot', () => {
     g = resolve(g, stepFor(g, 'riot'));
     expect(seat(g, 'B').character).toBe('riot');
     expect(seat(g, 'B').alignment).toBe('evil');
+    // The new Riot doesn't get a Demon step of its own.
+    expect(steps(g).find((x) => x.characterId === 'riot' && x.seatId === seat(g, 'B').id)?.wakes).toMatch(/handled at A/);
     g = toDay(g, 3);
     const h = nominationHints(g, seat(g, 'B').id, seat(g, 'C').id);
     expect(h.find((x) => x.action === 'C dies')?.effects).toEqual([{ type: 'kill', seatId: seat(g, 'C').id, cause: 'day', by: 'riot' }]);
@@ -302,6 +309,10 @@ describe('Riot', () => {
 });
 
 describe('Yaggababble', () => {
+  it('shows the phrase as it is typed on the first night', () => {
+    const g = toNight(game(ALL, [['A', 'yaggababble'], ['B', 'empath'], ['C', 'chef'], ['D', 'poisoner'], ['E', 'monk']]), 1);
+    expect(info(g, stepFor(g, 'yaggababble'), { note: 'banana bread' })?.headline).toMatch(/banana bread/);
+  });
   it('kills up to the number of times the phrase was said', () => {
     let g = toDay(game(ALL, [['A', 'yaggababble'], ['B', 'empath'], ['C', 'chef'], ['D', 'poisoner'], ['E', 'monk']]), 1);
     const said = rulesFor('yaggababble')!.day!.find((d) => d.id === 'yaggababble:said')!;

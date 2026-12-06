@@ -38,7 +38,7 @@ export function GameScreen() {
     if (vote) {
       const nom = game.nominations.find((n) => n.id === vote.nominationId);
       const hand = vote.hands.includes(s.id) ? 'up' : vote.order[vote.cursor] === s.id ? 'current' : null;
-      const canVote = !s.dead || s.ghostVote || vote.hands.includes(s.id);
+      const canVote = !s.dead || s.ghostVote || !!nom?.exile || vote.hands.includes(s.id);
       return {
         hand,
         glow: nom?.nominee === s.id ? 'nominee' : nom?.nominator === s.id ? 'nominator' : undefined,
@@ -57,7 +57,8 @@ export function GameScreen() {
   const onSeat = (s: Seat) => {
     if (vote) {
       const has = vote.hands.includes(s.id);
-      if (!has && s.dead && !s.ghostVote) {
+      const isExile = !!game.nominations.find((n) => n.id === vote.nominationId)?.exile;
+      if (!has && s.dead && !s.ghostVote && !isExile) {
         toast(`${s.name} has no ghost vote left`);
         return;
       }

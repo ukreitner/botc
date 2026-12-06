@@ -185,7 +185,9 @@ const OUTSIDERS: AbilityRules[] = [
         if (isImpaired(ctx)) return out;
         c.targets.forEach((id, i) => {
           const ch = c.characters[i];
-          if (ch) out.push({ type: 'setCharacter', seatId: id, character: ch, keepAlignment: true });
+          const s = ctx.h.seatById(id);
+          // A Minion may only become a Minion, a Demon only a Demon.
+          if (ch && s && ctx.char(ch)?.team === ctx.h.team(s)) out.push({ type: 'setCharacter', seatId: id, character: ch, keepAlignment: true });
         });
         return out;
       },
@@ -201,7 +203,7 @@ const OUTSIDERS: AbilityRules[] = [
           const ch = c.characters[i];
           if (!s || !ch) return;
           const want = ctx.char(ch)?.team;
-          if (want !== ctx.h.team(s)) out.push({ level: 'warn', text: `${s.name} is a ${ctx.h.team(s)} — they must pick a ${ctx.h.team(s)} character.` });
+          if (want !== ctx.h.team(s)) out.push({ level: 'warn', text: `${s.name} is a ${ctx.h.team(s)} — they must pick a ${ctx.h.team(s)} character (the ${ctx.h.charName(ch)} is ignored).` });
           final.set(id, ch);
         });
         const seen = new Set<string>();
@@ -453,6 +455,7 @@ function boffinEffects(ctx: RuleCtx, ch: string): Effect[] {
     { type: 'memory', key: 'boffin:ability', value: ch },
     { type: 'memory', key: `boffin:ability:${me(ctx).id}`, value: ch },
     { type: 'removeReminder', source: 'boffin', label: 'Demon Has This Ability' },
+    { type: 'log', text: `Boffin: the Demon${ctx.h.demons().length ? ` (${ctx.h.demons().map((d) => d.name).join(', ')})` : ''} has the ${ctx.h.charName(ch)} ability` },
   ];
   for (const d of ctx.h.demons()) out.push({ type: 'reminder', seatId: d.id, source: 'boffin', label: 'Demon Has This Ability' });
   return out;
@@ -521,8 +524,10 @@ function summonerNight(first: boolean): NightAction {
         },
     info: (ctx, c) => {
       if (first) {
-        const avoid = ctx.game.bluffs.filter(Boolean) as string[];
-        return { headline: 'Show THESE CHARACTERS ARE NOT IN PLAY + 3 good tokens', cards: [{ kind: 'bluffs', characters: suggestBluffs(ctx, 3, avoid) }], caveats: [] };
+        // No Demon yet: the Summoner gets the bluffs chosen before the game (stable, re-showable).
+        const set = ctx.game.bluffs.filter(Boolean) as string[];
+        const bluffs = set.length >= 3 ? set : [...set, ...suggestBluffs(ctx, 3 - set.length, set)];
+        return { headline: 'Show THESE CHARACTERS ARE NOT IN PLAY + 3 good tokens', cards: [{ kind: 'bluffs', characters: bluffs }], caveats: [] };
       }
       if (!summonNow(ctx)) return { headline: `Change the Summoner reminder to Night ${Math.min(ctx.n, 3)} — the Summoner does not wake` };
       const t = target(ctx, c);
@@ -585,9 +590,10 @@ function widowStep(): NightAction {
     },
     info: (ctx, c) => {
       const know = target(ctx, c, 1);
+      const poppy = ctx.h.aliveInPlay('poppygrower');
       return {
-        headline: `Show the Grimoire for as long as needed${know ? `, then wake ${know.name} and show the Widow token` : ''}`,
-        detail: ctx.h.inPlay('magician') ? 'Magician jinx: remove the Demon’s and Magician’s tokens before showing the Grimoire.' : undefined,
+        headline: `${poppy ? 'Do NOT show the Grimoire (Poppy Grower jinx) — just take their choice' : 'Show the Grimoire for as long as needed'}${know ? `, then wake ${know.name} and show the Widow token` : ''}`,
+        detail: !poppy && ctx.h.inPlay('magician') ? 'Magician jinx: remove the Demon’s and Magician’s tokens before showing the Grimoire.' : undefined,
         cards: know ? [{ kind: 'characters', characters: ['widow'], players: [know.id], text: 'A Widow is in play' }] : [],
         shownTo: know ? [{ seatId: know.id, card: { kind: 'characters', characters: ['widow'], text: 'A Widow is in play' } }] : [],
       };
@@ -971,6 +977,9 @@ const MINIONS: AbilityRules[] = [
       if (ctx.game.phase.kind === 'setup' || ctx.game.phase.kind === 'over') return [];
       if (me(ctx).dead && !ctx.h.demons().length && !ctx.h.mem(`summoner:done:${me(ctx).id}`))
         return [win('good', 'The Summoner died before creating a Demon', 'The Summoner is dead and no Demon was summoned — good wins.')];
+      const p = ctx.game.phase;
+      if (p.kind === 'day' && p.n >= 3 && !ctx.h.demons().length && !ctx.h.mem(`summoner:done:${me(ctx).id}`))
+        return [win('good', 'The Summoner did not create a Demon', 'Night 3 has passed and no Demon was summoned (Summoner had no ability) — good wins.')];
       if (!ctx.h.demons().length && !ctx.h.mem(`summoner:done:${me(ctx).id}`) && ctx.game.phase.kind === 'night')
         return [{ level: 'info', text: 'No Demon yet: nobody dies at night until the Summoner acts.' }];
       return [];

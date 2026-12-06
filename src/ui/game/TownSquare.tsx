@@ -9,8 +9,12 @@ import { CharArt } from '../kit';
 
 export function TownSquare({ game, open, onClose }: { game: Game; open: boolean; onClose: () => void }) {
   useOverlay(open, onClose);
+  // Mount the view only while open, so the circle measures its real size.
+  return open ? <TownView game={game} onClose={onClose} /> : null;
+}
+
+function TownView({ game, onClose }: { game: Game; onClose: () => void }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
-  if (!open) return null;
   const lookup = makeLookup(game.script);
   const { token, pos } = layout(game.seats.length, w, h, true);
   const day = game.phase.kind === 'day' ? game.phase.n : -1;
@@ -35,7 +39,7 @@ export function TownSquare({ game, open, onClose }: { game: Game; open: boolean;
         {w > 0 &&
           game.seats.map((s, i) => (
             <div key={s.id} className={`town-seat ${s.dead ? 'dead' : ''}`} style={{ left: pos[i].x - token / 2, top: pos[i].y - token / 2, width: token, height: token }}>
-              <div className="town-disc">{s.isTraveller && s.character ? <CharArt c={lookup(s.character)} size={token * 0.7} /> : <span>{s.name.slice(0, 1)}</span>}</div>
+              <div className="town-disc">{s.isTraveller && s.character ? <CharArt c={lookup(s.character)} size={token * 0.7} /> : <span>{/^Player \d+$/i.test(s.name) ? i + 1 : s.name.slice(0, 1)}</span>}</div>
               <div className="grim-name" style={{ justifyContent: 'center' }}>
                 {s.name}
               </div>

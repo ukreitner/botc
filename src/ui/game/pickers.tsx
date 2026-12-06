@@ -109,7 +109,8 @@ export function CharacterGrid({
                   <div className="char-pick-name">{c.name}</div>
                   {on && (
                     <div className="char-pick-check">
-                      <Check size={13} />
+                      {/* Multi-picks pair up with players in order (Kazali, Hatter, Engineer): show the order. */}
+                      {selected!.length > 1 ? <span style={{ fontSize: 12, fontWeight: 800 }}>{selected!.indexOf(id) + 1}</span> : <Check size={13} />}
                     </div>
                   )}
                 </button>

@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookOpen, Crown, Footprints, History, MonitorSmartphone, NotebookPen, Settings2, Sparkles, Trophy, UserPlus, Eye } from 'lucide-react';
 import type { Game } from '../../engine/types';
 import { FABLED, makeLookup, TRAVELLERS } from '../../engine/data';
 import { endGame, newSeat, setCharacter, update, log } from '../../engine/game';
-import { commit, useApp } from '../../store';
-import { Sheet, Token, toast } from '../kit';
+import { commit, currentGame, useApp } from '../../store';
+import { NoteField, Sheet, Token, toast } from '../kit';
 import { ScriptReference } from '../ScriptReference';
 import { CharacterGrid, CharacterPickerSheet } from './pickers';
 import { SettingsSheet } from '../screens/Settings';
@@ -56,7 +56,15 @@ export function GameMenu({ game, open, onClose }: { game: Game; open: boolean; o
         <GameLog game={game} />
       </Sheet>
       <Sheet open={panel === 'notes'} onClose={close} title="Notes" full>
-        <textarea className="input" style={{ minHeight: '60vh' }} defaultValue={game.notes} placeholder="Anything you want to remember…" onBlur={(e) => commit(update(game, (d) => (d.notes = e.target.value)), { undoable: false })} />
+        <NoteField
+          style={{ minHeight: '60vh' }}
+          value={game.notes}
+          placeholder="Anything you want to remember…"
+          onSave={(v) => {
+            const g = currentGame();
+            if (g) commit(update(g, (d) => (d.notes = v)), { undoable: false });
+          }}
+        />
       </Sheet>
       <Sheet
         open={panel === 'bluffs'}
@@ -160,6 +168,13 @@ function AddTraveller({ game, open, onClose }: { game: Game; open: boolean; onCl
   const [align, setAlign] = useState<'good' | 'evil'>('good');
   const [after, setAfter] = useState<string>(game.seats[game.seats.length - 1]?.id ?? '');
   const [picker, setPicker] = useState(false);
+  // Default to "after the last seat" each time the sheet opens, so a second
+  // traveller sits after the first instead of before it.
+  const lastSeat = game.seats[game.seats.length - 1]?.id ?? '';
+  useEffect(() => {
+    if (open) setAfter(lastSeat);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const scriptTravellers = game.script.characters.filter((id) => makeLookup(game.script)(id)?.team === 'traveller');
   const ids = [...new Set([...scriptTravellers, ...TRAVELLERS.map((t) => t.id)])].filter((id) => !game.seats.some((s) => s.character === id));
   const lookup = makeLookup(game.script);
@@ -180,6 +195,8 @@ function AddTraveller({ game, open, onClose }: { game: Game; open: boolean; onCl
                 d.seats.splice(i + 1, 0, s);
                 setCharacter(d, s.id, char!);
                 s.alignment = align;
+                // The alignment is chosen here, so the Traveller's setup task is done.
+                d.memory[`${char}:alignmentSet`] = true;
                 log(d, `${s.name} arrives as the ${lookup(char!)?.name} (${align})`, 'character', [s.id]);
               }),
             );

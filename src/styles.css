@@ -185,6 +185,7 @@ h3 {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-2);
+  white-space: nowrap;
 }
 .chip.on {
   background: var(--gold-dim);
@@ -472,7 +473,7 @@ textarea.input {
 .toast {
   position: fixed;
   left: 50%;
-  top: calc(10px + var(--safe-top));
+  top: calc(64px + var(--safe-top));
   transform: translateX(-50%);
   background: #2c2440;
   border: 1px solid var(--line-2);
@@ -553,6 +554,8 @@ textarea.input {
   }
 }
 .grim-name {
+  position: relative;
+  z-index: 3; /* stay readable over a crowded neighbour's token */
   margin-top: 3px;
   font-size: 12.5px;
   font-weight: 650;
@@ -1863,10 +1866,19 @@ textarea.input {
 .town-seat.dead .town-disc {
   opacity: 0.35;
 }
+.town-seat.dead .grim-name {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
 .town-seat .ghost-vote {
   position: absolute;
   right: 0;
   top: 0;
+  bottom: auto;
+}
+.town-seat .grim-name {
+  flex: none; /* the disc fills the seat box; don't squeeze the name away */
+  font-size: 15px;
 }
 
 .dock-handle {
@@ -1905,4 +1917,20 @@ textarea.input {
   .dock-handle {
     display: none;
   }
+}
+
+.hold-btn {
+  position: relative;
+  overflow: hidden;
+}
+.hold-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--gold-dim);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.hold-btn.holding .hold-fill {
+  transform: scaleX(1);
+  transition: transform 0.9s linear;
 }

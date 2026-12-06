@@ -5,6 +5,7 @@ import { rulesFor } from '../rules/registry';
 import type { AbilityRules, DayAction, Effect, GenericWin, Hint, RuleCtx } from '../rules/types';
 import { makeLookup } from './data';
 import { gainedAbilities, rulesHolders } from './game';
+import { protectionsDetailed } from '../rules/common';
 
 type Holder = { cid: string; seat: Seat | null; rules: AbilityRules; via?: string };
 
@@ -42,7 +43,56 @@ function dedupe(hints: Hint[]): Hint[] {
 
 export const nominationHints = (g: Game, nominator: string, nominee: string) =>
   run(g, (r, ctx) => r.onNominate?.(ctx, nominator, nominee));
-export const executionHints = (g: Game, executed: string) => run(g, (r, ctx) => r.onExecute?.(ctx, executed));
+/**
+ * Hints for executing `executed` (call BEFORE the execution): onExecute hooks,
+ * plus every protection against execution (Devil's Advocate, Tea Lady, Sailor,
+ * Fool, Pacifist...) with a one-tap "survives" that re-records the execution as
+ * not dying. Apply after the execution.
+ */
+export function executionHints(g: Game, executed: string, nominationId?: string): Hint[] {
+  const out = run(g, (r, ctx) => r.onExecute?.(ctx, executed));
+  const victim = g.seats.find((s) => s.id === executed);
+  if (!victim || victim.dead) return out;
+  try {
+    for (const p of protectionsDetailed(makeCtx(g, victim.character ?? '', victim), victim, 'execution', 'execution')) {
+      if (out.some((h) => h.source === p.source && h.effects?.length)) continue; // its own onExecute covers it
+      out.push(
+        p.blocks
+          ? {
+              level: 'rule',
+              source: p.source,
+              text: p.reason,
+              effects: [{ type: 'execute', seatId: executed, insteadOf: executed, dies: false, nominationId }, ...(p.effects ?? [])],
+              action: `${victim.name} survives`,
+            }
+          : { level: 'info', source: p.source, text: p.reason },
+      );
+    }
+  } catch (e) {
+    console.error('execution protection error', e);
+  }
+  return dedupe(out);
+}
+
+/**
+ * Triggers caused by effects applied outside the vote flow (a madness
+ * execution, a Witch / Tinker death...): onExecute + protections for each
+ * execution, onDeath for each immediate death. `before`/`after` = the game
+ * either side of applying `effects`.
+ */
+export function followUpHints(before: Game, after: Game, effects: Effect[]): Hint[] {
+  const out: Hint[] = [];
+  for (const e of effects) {
+    if (e.type === 'execute' && !e.insteadOf) out.push(...executionHints(before, e.seatId, e.nominationId), ...executionDeathHints(after, e.seatId));
+    else if (e.type === 'kill' && !e.deferred && after.seats.find((s) => s.id === e.seatId)?.dead) out.push(...deathHints(after, e.seatId, e.cause));
+  }
+  if (out.length && !out.some((h) => h.effects?.length)) out.push(...genericWin(after).filter((h) => h.level === 'win'));
+  return dedupe(out);
+}
+
+/** Death triggers after an execution killed `executed` (call AFTER it): Moonchild, Godfather, Scarlet Woman, Sweetheart, Klutz... */
+export const executionDeathHints = (after: Game, executed: string) =>
+  after.seats.find((s) => s.id === executed)?.dead ? deathHints(after, executed, 'execution') : [];
 export const deathHints = (g: Game, dead: string, cause: DeathCause) => run(g, (r, ctx) => r.onDeath?.(ctx, dead, cause));
 export const dawnHints = (g: Game) => run(g, (r, ctx) => r.atDawn?.(ctx));
 export const duskHints = (g: Game) => run(g, (r, ctx) => r.atDusk?.(ctx));

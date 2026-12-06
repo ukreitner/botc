@@ -194,3 +194,8 @@ export function isImpaired(ctx: RuleCtx): boolean {
 export function caveats(ctx: RuleCtx): Hint[] {
   return ctx.seat ? ctx.h.infoCaveats(ctx.seat) : [];
 }
+
+/** Seats that seat-counting abilities (Chef, Empath, Cartographer, Navigator) treat as empty: a sober Stowaway (Salt & Lantern). */
+export function seatCountHidden(ctx: RuleCtx): (s: Seat) => boolean {
+  return (s) => s.character === 'stowaway' && !ctx.h.isDrunkOrPoisoned(s);
+}

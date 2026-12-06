@@ -89,6 +89,7 @@ export function buildNight(game: Game, n?: number): NightStep[] {
     const big = townCount(game) >= 7;
     const why = big ? true : 'Fewer than 7 players — skip Minion & Demon info';
     const evilSeats = game.seats.some((s) => lookup(s.character ?? '')?.team === 'minion');
+    const demonSeats = game.seats.some((s) => lookup(s.character ?? '')?.team === 'demon');
     const hook = (step: 'minionInfo' | 'demonInfo', base: true | string): true | string => {
       let forced = false;
       let skip: string | null = null;
@@ -120,7 +121,7 @@ export function buildNight(game: Game, n?: number): NightStep[] {
       order: pos('DEMON_INFO'),
       reminder: 'Wake the Demon. Show THESE ARE YOUR MINIONS and point to them, then show THESE CHARACTERS ARE NOT IN PLAY with 3 bluffs.',
       guide: guideFor('DEMON_INFO'),
-      wakes: hook('demonInfo', why),
+      wakes: hook('demonInfo', !demonSeats ? 'No Demon in play' : why),
     });
   }
   steps.push({ id: 'DAWN', kind: 'dawn', order: pos('DAWN') || 999, reminder: '', guide: guideFor('DAWN'), wakes: true });
@@ -141,6 +142,8 @@ export function buildNight(game: Game, n?: number): NightStep[] {
     const ctx = makeCtx(game, c.id, seat);
     let wakes: true | string = true;
     if (seat?.dead && !rules?.worksWhenDead && !hasAbilityWhileDead(seat)) wakes = 'Dead';
+    // Killed earlier tonight (death queued for dawn): they don't wake either.
+    if (wakes === true && seat && !rules?.worksWhenDead && game.night?.pendingDeaths.some((p) => p.seatId === seat.id)) wakes = 'Died tonight';
     if (wakes === true && seat && !opts.perceivedOnly) {
       const lost = ctx.h.lostAbility(seat);
       if (lost) wakes = `No ability (${lost})`;
@@ -156,6 +159,13 @@ export function buildNight(game: Game, n?: number): NightStep[] {
     }
     const id = `${c.id}:${seat?.id ?? 'global'}`;
     if (steps.some((st) => st.id === id)) return;
+    // Became this character tonight after another player already acted at its place
+    // (Fang Gu jump, Snake Charmer swap, Barber): the place has passed for tonight.
+    if (wakes === true && seat && game.night?.n === night && !game.night.done.includes(id)) {
+      const slotUsed = game.night.done.some((d) => d.startsWith(`${c.id}:`) && d !== id);
+      const changed = slotUsed && game.log.some((l) => l.kind === 'character' && l.phase === 'night' && l.n === night && l.seats?.includes(seat.id));
+      if (changed) wakes = `Became the ${c.name} tonight — already acted at this place`;
+    }
     steps.push({
       id,
       kind: 'character',

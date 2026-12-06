@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { applyEffects, dawn, effects, game, hints, ids, illegal, info, outcome, resolve, seat, stepFor, steps, toDay, toNight, startNight, type SeatSpec } from '../../test/util';
-import { execute, nominate } from '../../engine/game';
+import { closeVote, execute, nominate } from '../../engine/game';
 import { checkBag } from '../../engine/setup';
-import { deathHints, duskHints, executionHints, nominationHints, standingHints } from '../../engine/hints';
+import { deathHints, duskHints, executionHints, nominationHints, standingHints, voteClosedHints } from '../../engine/hints';
 import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
 import type { Game } from '../../engine/types';
@@ -212,13 +212,23 @@ describe('Imp & Scarlet Woman', () => {
     const st = stepFor(g, 'imp');
     const hs = hints(g, st, { targets: ids(g, 'Ana') });
     expect(hs).toHaveLength(1);
-    expect(hs[0]).toMatchObject({ level: 'rule', action: 'Dan becomes the Imp' });
+    expect(hs[0]).toMatchObject({ level: 'rule' });
+    expect(hs[0].text).toMatch(/Dan \(Scarlet Woman\) becomes the Imp/);
+    // Forced: applied with the step, so it cannot be forgotten.
     g = resolve(g, st, { targets: ids(g, 'Ana') });
     expect(seat(g, 'Ana').dead).toBe(true);
-    g = applyEffects(g, hs[0].effects!);
     expect(seat(g, 'Dan').character).toBe('imp');
     expect(labels(g, 'Dan')).toContain('Is The Demon');
     expect(steps(g).find((s) => s.characterId === 'imp' && s.seatId === seat(g, 'Dan').id)?.wakes).toBe('Became the Imp tonight');
+  });
+  it('star pass to the only alive Minion happens with the step', () => {
+    let g = toNight(game('tb', [['Ana', 'imp'], ['Ben', 'empath'], ['Cat', 'poisoner'], ['Dan', 'chef'], ['Eve', 'monk']]), 2);
+    const st = stepFor(g, 'imp');
+    expect(hints(g, st, { targets: ids(g, 'Ana') }).filter((h) => h.effects?.length)).toEqual([]);
+    g = resolve(g, st, { targets: ids(g, 'Ana') });
+    expect(seat(g, 'Ana').dead).toBe(true);
+    expect(seat(g, 'Cat').character).toBe('imp');
+    expect(seat(g, 'Cat').alignment).toBe('evil');
   });
   it('star pass below 5 alive: storyteller picks any Minion', () => {
     const g = toNight(game('tb', [['Ana', 'imp'], ['Ben', 'empath'], ['Cat', 'baron'], ['Dan', 'scarletwoman'], ['Eve', 'monk', { dead: true }], ['Fay', 'chef', { dead: true }]]), 3);
@@ -238,6 +248,14 @@ describe('Imp & Scarlet Woman', () => {
     g = resolve(g, stepFor(g, 'scarletwoman'));
     expect(seat(g, 'Cat').character).toBe('imp');
     expect(stepFor(g, 'imp', 'Cat').wakes).toBe(true);
+    // The SW step already showed YOU ARE + Imp: the Imp step doesn't repeat it.
+    expect(texts(hints(g, stepFor(g, 'imp', 'Cat'), { targets: ids(g, 'Ben') }))).not.toMatch(/show YOU ARE \+ Imp first/);
+  });
+  it('a Scarlet Woman made the Imp by day (tap) is told at the Imp step', () => {
+    let g = toDay(game('tb', BASE.map((s) => (s[1] === 'poisoner' ? ['Cat', 'scarletwoman'] : s)) as SeatSpec[]), 1);
+    g = execute(g, seat(g, 'Ana').id);
+    g = applyEffects(g, deathHints(g, seat(g, 'Ana').id, 'execution').filter((h) => h.source === 'scarletwoman')[0].effects!);
+    g = startNight(g);
     expect(texts(hints(g, stepFor(g, 'imp', 'Cat'), { targets: ids(g, 'Ben') }))).toMatch(/show YOU ARE \+ Imp first/);
   });
   it('Scarlet Woman does not catch it at 4 alive', () => {
@@ -307,6 +325,8 @@ describe('Virgin', () => {
     // Virgin's execution counts for the Undertaker / Mayor
     expect(g3.deaths.at(-1)).toMatchObject({ seatId: seat(g3, 'D').id, cause: 'execution', by: 'virgin', phase: 'day', n: 1 });
     expect(g3.executions).toEqual([{ day: 1, seatId: seat(g3, 'D').id, died: true, nominationId: undefined }]);
+    // The pending vote on the Virgin never happens.
+    expect(g3.nominations.filter((n) => n.day === 1).every((n) => n.closed && n.votes.length === 0)).toBe(true);
     // A spent Virgin is not drunk
     expect(makeCtx(g3, 'virgin', seat(g3, 'B')).h.isDrunkOrPoisoned(seat(g3, 'B'))).toBe(false);
   });
@@ -354,6 +374,21 @@ describe('Butler, Spy, Baron, Drunk, Poisoner', () => {
     expect(texts(nominationHints(g, seat(g, 'A').id, seat(g, 'E').id))).toMatch(/B \(Butler\) may only vote if D votes too/);
     g = startNight(g);
     expect(labels(g, 'D')).toEqual([]);
+  });
+  it('Butler: a vote without the Master is flagged and can be discounted', () => {
+    let g = toNight(game('tb', [['A', 'imp'], ['B', 'butler'], ['C', 'spy'], ['D', 'chef'], ['E', 'monk']]), 1);
+    g = resolve(g, stepFor(g, 'butler'), { targets: ids(g, 'D') });
+    g = dawn(g);
+    g = nominate(g, seat(g, 'A').id, seat(g, 'E').id);
+    const n = g.nominations.at(-1)!;
+    g = closeVote(g, n.id, ids(g, 'A', 'B', 'C'));
+    const hs = voteClosedHints(g, n.id);
+    expect(texts(hs)).toMatch(/B \(Butler\) voted but their Master D did not.*2 votes/);
+    expect(hs[0].effects).toEqual([{ type: 'setVoteCount', nominationId: n.id, count: 2 }]);
+    let g2 = closeVote(g, n.id, ids(g, 'A', 'B', 'D'));
+    expect(voteClosedHints(g2, n.id)).toEqual([]);
+    g2 = closeVote(g, n.id, ids(g, 'A', 'C'));
+    expect(voteClosedHints(g2, n.id)).toEqual([]);
   });
   it('Spy sees the Grimoire', () => {
     const g = toNight(game('tb', [['A', 'imp'], ['B', 'butler'], ['C', 'spy'], ['D', 'chef'], ['E', 'monk']]), 1);

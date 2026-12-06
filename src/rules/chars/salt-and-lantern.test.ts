@@ -3,6 +3,7 @@ import { applyEffects, effects, game, hints, ids, illegal, info, outcome, resolv
 import { execute, nominate, closeVote, recordShown, update } from '../../engine/game';
 import { dawnHints, dayActionOutcome, dayActionsFor, deathHints, duskHints, executionHints, standingHints } from '../../engine/hints';
 import { makeCtx } from '../ctx';
+import { maxPlayers } from '../common';
 import { rulesFor } from '../registry';
 import type { Game } from '../../engine/types';
 
@@ -62,6 +63,39 @@ describe('Cartographer & Stowaway seat maths', () => {
     const g2 = toNight(game(SL, [['Ana', 'cartographer'], ['Dan', 'wrecker'], ['Cat', 'stowaway'], ['Eve', 'empath'], ['Fay', 'siren'], ['Gus', 'virgin']]), 1);
     // Eve: without skip Cat & Fay -> 1; with skip Dan & Fay -> 2.
     expect(standingHints(g2).some((h) => h.text.includes("Eve's Empath number is 2, not 1"))).toBe(true);
+  });
+});
+
+describe('Stowaway in the Chef & Empath info itself (QA)', () => {
+  it('the Chef and Empath headlines skip the Stowaway seat', () => {
+    const g = toNight(game(SL, [['Ana', 'cartographer'], ['Ben', 'chef'], ['Dan', 'wrecker'], ['Cat', 'stowaway'], ['Fay', 'siren'], ['Eve', 'empath'], ['Gus', 'virgin']]), 1);
+    expect(outcome(g, stepFor(g, 'chef')).info!.cards?.[0].number).toBe(1);
+    const g2 = toNight(game(SL, [['Ana', 'cartographer'], ['Dan', 'wrecker'], ['Cat', 'stowaway'], ['Eve', 'empath'], ['Fay', 'siren'], ['Gus', 'virgin']]), 1);
+    const r = outcome(g2, stepFor(g2, 'empath')).info!;
+    expect(r.cards?.[0].number).toBe(2);
+    expect(r.detail).toContain('Dan and Fay');
+  });
+
+  it("a player killed earlier tonight doesn't wake and isn't an alive neighbour", () => {
+    let g = toNight(game(SL, [['Ana', 'siren'], ['Ben', 'empath'], ['Cat', 'chef'], ['Dan', 'wrecker'], ['Eve', 'virgin'], ['Fay', 'pearldiver'], ['Gus', 'recluse']]), 2);
+    g = resolve(g, stepFor(g, 'siren'), { targets: ids(g, 'Cat') });
+    // Ben's alive neighbours are now Ana (Siren) and Dan (Wrecker).
+    expect(outcome(g, stepFor(g, 'empath')).info!.cards?.[0].number).toBe(2);
+    g = resolve(g, stepFor(g, 'siren'), { targets: ids(g, 'Ben') });
+    expect(stepFor(g, 'empath').wakes).toBe('Died tonight');
+  });
+});
+
+describe('Wrecker redirects the Fortune Teller (QA)', () => {
+  it("the Fortune Teller's Wrecked pick resolves on the other Wrecked player, with a hint", () => {
+    let g = toNight(game(SL, [['Ana', 'lighthousekeeper'], ['Ben', 'chef'], ['Cat', 'wrecker'], ['Dan', 'siren'], ['Eve', 'pearldiver'], ['Fay', 'fortuneteller'], ['Gus', 'virgin']]), 1);
+    g = resolve(g, stepFor(g, 'wrecker'), { targets: ids(g, 'Ben', 'Gus') });
+    // Fay picks Ben (Wrecked) + Ana: resolves Gus + Ana -> NO.
+    const o = outcome(g, stepFor(g, 'fortuneteller'), { targets: ids(g, 'Ben', 'Ana') });
+    expect(o.hints.some((h) => h.text.includes('Ben is Wrecked') && h.text.includes('Gus'))).toBe(true);
+    expect(o.info!.cards?.[0].kind).toBe('no');
+    // Without a Wrecked pick nothing changes.
+    expect(outcome(g, stepFor(g, 'fortuneteller'), { targets: ids(g, 'Dan', 'Ana') }).hints.some((h) => h.source === 'wrecker')).toBe(false);
   });
 });
 
@@ -291,6 +325,7 @@ describe('Ferryman', () => {
     expect(seat(g, 'Ben').dead).toBe(false);
     expect(seat(g, 'Ben').reminders.map((r) => r.label)).toEqual(['Crossing']);
     g = dawn(g);
+    expect(dawnHints(g).some((h) => h.text.includes('Ben has returned'))).toBe(true);
     expect(seat(g, 'Ana').dead).toBe(true);
   });
 
@@ -348,6 +383,8 @@ describe('Ferryman', () => {
     g = resolve(g, stepFor(g, 'wrecker'), { targets: ids(g, 'Ana', 'Ben') });
     const st = stepFor(g, 'saltlanternferryman');
     expect(st.wakes).toBe(true);
+    // The night step needs no pick (the UI's Done button is enabled).
+    expect(maxPlayers(makeCtx(g, 'saltlanternferryman', seat(g, 'Ana')), st.action?.choose)).toBe(0);
     g = resolve(g, st, {});
     expect(seat(g, 'Ben').dead).toBe(false);
 

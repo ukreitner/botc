@@ -4,8 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Gavel, Hand, Moon, Timer, Megaphone, X, Check, Undo2 } from 'lucide-react';
 import type { Game, Nomination } from '../../engine/types';
 import { makeLookup } from '../../engine/data';
-import { applyEffects, closeVote, execute, nominate, onTheBlock, startNight, update, voteCount, voteThreshold, voteThresholdFor } from '../../engine/game';
-import { executionHints, nominationHints, standingHints, voteClosedHints } from '../../engine/hints';
+import { applyEffects, closeVote, execute, exile, nominate, onTheBlock, startNight, update, voteCount, voteThreshold, voteThresholdFor } from '../../engine/game';
+import { duskHints, executionDeathHints, executionHints, followUpHints, genericWin, nominationHints, standingHints, voteClosedHints } from '../../engine/hints';
 import type { Hint } from '../../rules/types';
 import { commit, useApp } from '../../store';
 import { useGameUI } from '../gameUi';
@@ -23,33 +23,41 @@ export function DayDock({ game }: { game: Game }) {
   const executedToday = game.executions.find((e) => e.day === day);
   const threshold = voteThreshold(game);
   const nightDeaths = game.deaths.filter((d) => d.phase === 'night' && d.n === day);
-  const standing = useMemo(() => standingHints(game), [game]);
+  // Win conditions first: they matter more than marker housekeeping.
+  const standing = useMemo(() => [...standingHints(game)].sort((a, b) => Number(b.level === 'win') - Number(a.level === 'win')), [game]);
   const nominating = pick?.key === 'nominate';
   const openVote = today.find((n) => !n.closed);
   const afterVote = useGameUI((s) => s.afterVote);
 
-  const apply = (h: Hint) => {
-    commit(applyEffects(game, h.effects ?? []));
-    toast(h.action ?? 'Done', { label: 'Undo', run: () => useApp.getState().undo() });
-  };
+  const apply = (h: Hint) => applyHint(game, h);
 
-  // Nominate: tap nominator then nominee in the circle.
-  const startNominate = () =>
+  const exiled = (id: string) => !!game.memory[`exiled:${id}`];
+  const travellers = game.seats.filter((s) => s.isTraveller && !exiled(s.id));
+  // Nominate: tap nominator then nominee in the circle. Nominating a traveller
+  // is a call for exile: anyone (even dead) may call one, at any time.
+  const startNominate = (exileOnly = false) =>
     setPick({
       key: 'nominate',
       max: 2,
       selected: [],
-      prompt: 'Tap the nominator, then the nominee',
+      prompt: exileOnly ? 'Tap who calls for the exile, then the traveller' : 'Tap the nominator, then the nominee',
       filter: (s, picked) => {
         if (picked.length === 0) {
-          if (s.dead && !s.isTraveller) return 'Dead players cannot nominate';
+          if (exileOnly || travellers.length) return null;
+          if (s.dead) return 'Dead players cannot nominate';
           if (today.some((n) => n.nominator === s.id && !n.exile)) return 'Already nominated today';
           return null;
         }
+        const by = game.seats.find((x) => x.id === picked[0]);
+        if (s.isTraveller) return exiled(s.id) ? 'Already exiled' : null;
+        if (exileOnly) return 'Only travellers can be exiled';
+        if (by?.dead) return 'Dead players can only call for exiles';
+        if (today.some((n) => n.nominator === by?.id && !n.exile)) return `${by?.name} already nominated today`;
         if (today.some((n) => n.nominee === s.id && !n.exile)) return 'Already nominated today';
         return null;
       },
     });
+  const passedExile = today.find((n) => n.exile && n.closed && !exiled(n.nominee) && voteCount(n) >= voteThresholdFor(game, n));
 
   useEffect(() => {
     if (nominating && pick!.selected.length === 2) {
@@ -118,10 +126,7 @@ export function DayDock({ game }: { game: Game }) {
               key={i}
               hint={h}
               lookup={lookup}
-              onApply={(hh) => {
-                apply(hh);
-                useGameUI.setState({ afterVote: null });
-              }}
+              onApply={apply}
             />
           ))}
           <button className="btn small ghost" onClick={() => useGameUI.setState({ afterVote: null })}>
@@ -140,8 +145,21 @@ export function DayDock({ game }: { game: Game }) {
             <Hand size={18} /> Count the votes on {game.seats.find((s) => s.id === openVote.nominee)?.name}
           </button>
         ) : (
-          <button className="btn big block" onClick={startNominate} disabled={!!executedToday}>
-            <Megaphone size={18} /> {executedToday ? 'Executed today' : 'New nomination'}
+          <button className="btn big block" onClick={() => startNominate(!!executedToday)} disabled={!!executedToday && !travellers.length}>
+            <Megaphone size={18} /> {executedToday ? (travellers.length ? 'Call for an exile' : 'Executed today') : 'New nomination'}
+          </button>
+        )}
+        {passedExile && !nominating && !openVote && (
+          <button
+            className="btn danger big block"
+            onClick={() => {
+              commit(exile(game, passedExile.nominee));
+              bell('death');
+              buzz([20, 60, 20]);
+              toast(`${game.seats.find((s) => s.id === passedExile.nominee)?.name} is exiled`, { label: 'Undo', run: () => useApp.getState().undo() });
+            }}
+          >
+            <Gavel size={18} /> Exile {game.seats.find((s) => s.id === passedExile.nominee)?.name} ({voteCount(passedExile)} votes)
           </button>
         )}
         {block && !executedToday && !openVote && (
@@ -149,11 +167,15 @@ export function DayDock({ game }: { game: Game }) {
             className="btn danger big block"
             onClick={() => {
               const target = block.nomination.nominee;
-              const hints = executionHints(game, target);
-              commit(execute(game, target, { nominationId: block.nomination.id }));
+              const hints = executionHints(game, target, block.nomination.id);
+              const next = execute(game, target, { nominationId: block.nomination.id });
+              commit(next);
               bell('death');
               buzz([20, 60, 20]);
-              setAfterExec(hints);
+              const triggers = [...hints, ...executionDeathHints(next, target)];
+              // A pending trigger (Zombuul registering dead, Scarlet Woman, Fool, Devil's Advocate) can
+              // undo the win: offer the win only when nothing is left to resolve (the day dock shows it after).
+              setAfterExec([...triggers, ...(triggers.some((h) => h.effects?.length) ? [] : genericWin(next).filter((h) => h.level === 'win'))]);
             }}
           >
             <Gavel size={18} /> Execute {game.seats.find((s) => s.id === block.nomination.nominee)?.name} ({block.votes} votes)
@@ -174,7 +196,9 @@ export function DayDock({ game }: { game: Game }) {
                 lookup={lookup}
                 onApply={(hh) => {
                   apply(hh);
-                  setAfterExec(null);
+                  // Keep the other triggers (e.g. Godfather + Moonchild) on screen.
+                  const rest = afterExec.filter((x) => x !== hh);
+                  setAfterExec(rest.length ? rest : null);
                 }}
               />
             ))}
@@ -196,6 +220,7 @@ export function DayDock({ game }: { game: Game }) {
               className="btn primary block"
               onClick={() => {
                 setConfirmNight(false);
+                useGameUI.setState({ afterVote: null });
                 commit(startNight(game));
                 bell('dusk');
               }}
@@ -208,7 +233,30 @@ export function DayDock({ game }: { game: Game }) {
         <p className="muted" style={{ marginTop: 0 }}>
           {executedToday ? `${game.seats.find((s) => s.id === executedToday.seatId)?.name} was executed today.` : block ? `${game.seats.find((s) => s.id === block.nomination.nominee)?.name} is on the block but has not been executed.` : 'No execution today.'}
         </p>
+        {confirmNight && <DuskWins game={game} onApplied={() => setConfirmNight(false)} />}
       </Sheet>
+    </div>
+  );
+}
+
+/** Wins that trigger as the day ends (Mayor with 3 alive and no execution...), shown before night falls. */
+function DuskWins({ game, onApplied }: { game: Game; onApplied: () => void }) {
+  const lookup = makeLookup(game.script);
+  const wins = useMemo(() => duskHints(startNight(game)).filter((h) => h.level === 'win'), [game]);
+  if (!wins.length) return null;
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      {wins.map((h, i) => (
+        <HintView
+          key={i}
+          hint={h}
+          lookup={lookup}
+          onApply={(hh) => {
+            commit(applyEffects(game, hh.effects ?? []));
+            onApplied();
+          }}
+        />
+      ))}
     </div>
   );
 }
@@ -235,6 +283,21 @@ function NominationRow({ game, n, onBlock, onVote }: { game: Game; n: Nomination
   );
 }
 
+/**
+ * Apply a hint's effects, then queue what they trigger (a Witch-cursed
+ * Sweetheart dying, a madness execution of the good twin...) in the
+ * after-vote list, replacing the hint just applied.
+ */
+function applyHint(game: Game, h: Hint) {
+  const fx = h.effects ?? [];
+  const next = applyEffects(game, fx);
+  commit(next);
+  toast(h.action ?? 'Done', { label: 'Undo', run: () => useApp.getState().undo() });
+  const follow = followUpHints(game, next, fx);
+  const rest = (useGameUI.getState().afterVote ?? []).filter((x) => x !== h);
+  useGameUI.setState({ afterVote: rest.length || follow.length ? [...rest, ...follow] : null });
+}
+
 function NominationHints({ game, n }: { game: Game; n: Nomination }) {
   const lookup = makeLookup(game.script);
   const hints = nominationHints(game, n.nominator, n.nominee);
@@ -246,10 +309,7 @@ function NominationHints({ game, n }: { game: Game; n: Nomination }) {
           key={i}
           hint={h}
           lookup={lookup}
-          onApply={(hh) => {
-            commit(applyEffects(game, hh.effects ?? []));
-            toast(hh.action ?? 'Done', { label: 'Undo', run: () => useApp.getState().undo() });
-          }}
+          onApply={(hh) => applyHint(game, hh)}
         />
       ))}
     </div>
@@ -266,11 +326,13 @@ function VotePanel({ game }: { game: Game }) {
   const threshold = voteThresholdFor(game, n);
   const best = Math.max(0, ...game.nominations.filter((x) => x.day === day && x.closed && x.id !== n.id && !x.exile).map(voteCount));
   const count = override ?? vote.hands.length;
-  const need = Math.max(threshold, best + (best >= threshold ? 1 : 0));
+  const need = n.exile ? threshold : Math.max(threshold, best + (best >= threshold ? 1 : 0));
+  // Everyone may vote on an exile, dead or alive, without spending a ghost vote.
+  const mayVote = (s: { dead: boolean; ghostVote: boolean } | undefined) => !!s && (n.exile || !s.dead || s.ghostVote);
   const order = vote.order;
   const cur = order[vote.cursor];
   const curSeat = game.seats.find((s) => s.id === cur);
-  const canVote = curSeat && (!curSeat.dead || curSeat.ghostVote);
+  const canVote = mayVote(curSeat);
   const step = (up: boolean) => {
     if (!cur) return;
     buzz(up ? 14 : 6);
@@ -279,7 +341,7 @@ function VotePanel({ game }: { game: Game }) {
     // skip players who can't vote
     while (k < order.length) {
       const s = game.seats.find((x) => x.id === order[k]);
-      if (s && (!s.dead || s.ghostVote)) break;
+      if (mayVote(s)) break;
       k++;
     }
     setVote({ ...vote, hands, cursor: k });
@@ -290,9 +352,9 @@ function VotePanel({ game }: { game: Game }) {
     commit(next);
     setVote(null);
     const after = voteClosedHints(next, n.id);
-    if (after.length) useGameUI.setState({ afterVote: after });
+    useGameUI.setState({ afterVote: after.length ? after : null });
     const c = override ?? ordered.length;
-    toast(c >= need ? `${nm(n.nominee)} is on the block with ${c}` : best >= threshold && c === best ? `Tied at ${c} — nobody is on the block` : `${c} vote${c === 1 ? '' : 's'} — not enough`);
+    toast(n.exile ? (c >= need ? `${c} votes — ${nm(n.nominee)} may be exiled` : `${c} vote${c === 1 ? '' : 's'} — not enough to exile`) : c >= need ? `${nm(n.nominee)} is on the block with ${c}` : best >= threshold && c === best ? `Tied at ${c} — nobody is on the block` : `${c} vote${c === 1 ? '' : 's'} — not enough`);
   };
   const done = vote.cursor >= order.length;
   return (
@@ -329,7 +391,7 @@ function VotePanel({ game }: { game: Game }) {
           <div className="small muted">The hand points at</div>
           <div className="sweep-name">
             {nm(cur)}
-            {curSeat?.dead && <span className="tag">{curSeat.ghostVote ? 'ghost vote' : 'no vote'}</span>}
+            {curSeat?.dead && !n.exile && <span className="tag">{curSeat.ghostVote ? 'ghost vote' : 'no vote'}</span>}
           </div>
           <div className="row" style={{ gap: 10, width: '100%' }}>
             <button className="btn big grow" onClick={() => step(false)}>

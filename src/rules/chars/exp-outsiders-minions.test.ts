@@ -104,6 +104,13 @@ describe('Hatter', () => {
     expect(seat(g, 'Ana').character).toBe('pukka');
     expect(seat(g, 'Ana').alignment).toBe('evil');
   });
+  it('ignores a pick from the wrong team (the Demon cannot become a Minion)', () => {
+    let g = toDay(mk(base), 1);
+    g = startNight(execute(g, seat(g, 'Ben').id));
+    g = resolve(g, stepFor(g, 'hatter'), { targets: ids(g, 'Ana', 'Cat'), characters: ['spy', 'pukka'] });
+    expect(seat(g, 'Ana').character).toBe('imp');
+    expect(seat(g, 'Cat').character).toBe('baron');
+  });
 });
 
 describe('Heretic', () => {
@@ -450,6 +457,12 @@ describe('Summoner', () => {
     expect(wins(hints(g, st, { targets: ids(g, 'Cat'), characters: ['imp'] }))[0].winner).toBe('good');
     expect(effects(g, st, { targets: ids(g, 'Cat'), characters: ['imp'] }).some((e) => e.type === 'setCharacter')).toBe(false);
   });
+  it('gets the bluffs chosen at setup; good wins on day 3 if no Demon was summoned', () => {
+    let g = toNight({ ...mk(base), bluffs: ['washerwoman', 'investigator', 'saint'] }, 1);
+    expect(info(g, stepFor(g, 'summoner'))!.cards![0].characters).toEqual(['washerwoman', 'investigator', 'saint']);
+    g = toDay(g, 3);
+    expect(wins(R('summoner').check!(ctxOf(g, 'summoner')))[0].winner).toBe('good');
+  });
 });
 
 describe('Vizier', () => {
@@ -506,6 +519,13 @@ describe('Widow', () => {
   });
 });
 
+describe('Widow & Poppy Grower', () => {
+  it('does not show the Grimoire while the Poppy Grower has their ability (jinx)', () => {
+    const g = toNight(game('all', [['Ana', 'imp'], ['Ben', 'widow'], ['Cat', 'poppygrower'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
+    expect(info(g, stepFor(g, 'widow'), { targets: ids(g, 'Dan', 'Eve') })?.headline).toMatch(/Do NOT show the Grimoire/);
+  });
+});
+
 describe('Wizard & Wraith', () => {
   it('only a granted wish spends the Wizard', () => {
     let g = toNight(mk([['Ana', 'imp'], ['Ben', 'wizard'], ['Cat', 'wraith'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
@@ -533,6 +553,9 @@ describe('Xaan', () => {
     expect(hints(g, stepFor(g, 'xaan'))[0].text).toMatch(/Eve, Fay, Gus/);
     g = resolve(g, stepFor(g, 'xaan'));
     expect(seat(g, 'Ben').reminders.map((r) => r.label)).toEqual(['X']);
+    // Night X: every Townsfolk counts as poisoned (info caveats), Outsiders don't.
+    expect(makeCtx(g, 'empath').h.isDrunkOrPoisoned(seat(g, 'Eve'))).toBe(true);
+    expect(makeCtx(g, 'recluse').h.isDrunkOrPoisoned(seat(g, 'Cat'))).toBe(false);
     g = toNight(g, 3);
     expect(seat(g, 'Ben').reminders).toEqual([]);
     expect(stepFor(g, 'xaan').wakes).toMatch(/passed/);

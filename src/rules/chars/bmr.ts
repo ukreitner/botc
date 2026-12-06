@@ -8,7 +8,6 @@ import {
   allOf,
   caveats,
   choosePlayers,
-  deadOnly,
   exorcisedKey,
   isImpaired,
   moveReminder,
@@ -73,6 +72,11 @@ function zombuulTrueDeath(s: Seat): Effect[] {
     { type: 'removeReminder', seatId: s.id, source: 'zombuul', label: 'Dead' },
     { type: 'log', text: `${s.name} (Zombuul) truly dies`, seats: [s.id] },
   ];
+}
+
+/** Killed earlier tonight: the death is queued until dawn but has already happened. */
+function diedTonight(ctx: RuleCtx, s: Seat): boolean {
+  return !!ctx.game.night?.pendingDeaths.some((p) => p.seatId === s.id);
 }
 
 /** Multiple kills in order (Po, Shabaloth). */
@@ -187,7 +191,8 @@ const courtierNight: NightAction = {
     if (used === undefined || used >= ctx.n) return true;
     return courtierCountdown(ctx).length ? true : 'Already used';
   },
-  choose: { characters: 1, prompt: 'Which character does the Courtier choose? (none = not tonight)' },
+  // minPlayers 0: "Done" with no character = not tonight (and the counter nights once used).
+  choose: { characters: 1, minPlayers: 0, prompt: 'Which character does the Courtier choose? (none = not tonight)' },
   resolve: (ctx, c) => {
     const out: Effect[] = [];
     const used = onceUsed(ctx, 'courtier');
@@ -528,6 +533,31 @@ function goonCheck(ctx: RuleCtx): Hint[] {
   return [];
 }
 
+/** The Goon reacts as the step runs: the first sober chooser tonight is drunk and their ability fails. */
+function goonChosenBy(ctx: RuleCtx, cid: string, chooser: Seat | null, choice: StepChoice): { effects: Effect[]; hints: Hint[]; cancel?: boolean } | null {
+  const goon = ctx.seat;
+  const night = ctx.game.night;
+  if (!goon || goon.dead || !night || ctx.game.phase.kind !== 'night' || !chooser || chooser.id === goon.id) return null;
+  if (!choice.targets.includes(goon.id)) return null;
+  if (chooser.character !== cid || NO_WAKE_OTHER.has(cid)) return null; // deluded (Drunk/Lunatic) or the storyteller's pick
+  const key = `goon:night${night.n}:${goon.id}`;
+  const first = ctx.h.mem<string>(key);
+  if (first && first !== chooser.id) return null;
+  const mark: Effect = { type: 'memory', key, value: chooser.id };
+  if (ctx.h.isDrunkOrPoisoned(goon)) return { effects: [mark], hints: [{ level: 'info', text: `${chooser.name} chose the Goon first, but the Goon is drunk or poisoned — nothing happens.` }] };
+  const flip: Effect[] = chooser.alignment !== goon.alignment ? [{ type: 'setAlignment', seatId: goon.id, alignment: chooser.alignment }] : [];
+  return {
+    cancel: true,
+    effects: [mark, { type: 'reminder', seatId: chooser.id, source: 'goon', label: 'Drunk' }, ...flip],
+    hints: [
+      {
+        level: 'rule',
+        text: `${chooser.name} (${ctx.h.charName(cid)}) is the first to choose the Goon (${goon.name}) tonight: ${chooser.name} is drunk until dusk, so this ability has no effect${flip.length ? `; ${goon.name} turns ${chooser.alignment}` : ''}.`,
+      },
+    ],
+  };
+}
+
 // ---------------------------------------------------------------------------
 
 function grandchildKilledByDemon(ctx: RuleCtx): Seat | null {
@@ -600,11 +630,7 @@ export const rules: AbilityRules[] = [
         effects: [{ type: 'reminder', seatId: s.id, source: 'fool', label: 'No Ability' }],
       };
     },
-    onExecute: (ctx, id) => {
-      const s = ctx.seat;
-      if (!s || id !== s.id || isImpaired(ctx) || ctx.h.hasReminder(s, 'fool', 'No Ability')) return [];
-      return [{ level: 'rule', text: `${s.name} is the Fool: executed but does not die (first death).`, effects: [{ type: 'reminder', seatId: s.id, source: 'fool', label: 'No Ability' }], action: 'Mark No Ability' }];
-    },
+    // Execution: executionHints offers the protection above as a one-tap "survives".
     tips: ['Announce the death attempt as normal but the Fool stays alive; then mark No Ability.'],
   },
   {
@@ -746,13 +772,14 @@ export const rules: AbilityRules[] = [
     id: 'professor',
     otherNight: {
       wake: oncePerGameWake('professor'),
-      choose: { ...choosePlayers(1, 'Which dead player does the Professor choose? (no one = not tonight)', deadOnly), minPlayers: 0 },
+      // Players killed earlier tonight (queued until dawn) are already dead.
+      choose: { ...choosePlayers(1, 'Which dead player does the Professor choose? (no one = not tonight)', (ctx, seat) => (seat.dead || diedTonight(ctx, seat) ? null : 'Alive')), minPlayers: 0 },
       resolve: (ctx, c) => {
         const t = target(ctx, c);
         if (!t) return [];
         const out = useOnce(ctx, 'professor');
         if (!isImpaired(ctx) && ctx.h.team(t) === 'townsfolk')
-          out.push({ type: 'revive', seatId: t.id }, { type: 'reminder', seatId: t.id, source: 'professor', label: 'Alive' });
+          out.push(t.dead ? { type: 'revive', seatId: t.id } : { type: 'cancelDeath', seatId: t.id }, { type: 'reminder', seatId: t.id, source: 'professor', label: 'Alive' });
         return out;
       },
       hints: (ctx, c) => {
@@ -807,6 +834,7 @@ export const rules: AbilityRules[] = [
   {
     id: 'goon',
     expires: { Drunk: 'dusk' },
+    chosenBy: goonChosenBy,
     check: goonCheck,
     tips: ['Only the first player each night to choose the Goon with their ability is affected; that ability fails.'],
   },

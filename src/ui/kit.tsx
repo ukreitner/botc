@@ -1,5 +1,5 @@
 // Shared UI primitives: tokens, sheets, hints, toasts.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { X, AlertTriangle, Info, Scale, Trophy } from 'lucide-react';
 import type { Character } from '../engine/types';
@@ -279,4 +279,25 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
       ))}
     </div>
   );
+}
+
+/**
+ * A notes textarea that saves on blur *and* when it unmounts (closing a sheet
+ * with Back doesn't blur, and the note must never be lost). `onSave` should
+ * read the latest game itself (currentGame()), not a captured one.
+ */
+export function NoteField({ value, onSave, placeholder, style }: { value: string; onSave: (v: string) => void; placeholder?: string; style?: React.CSSProperties }) {
+  const latest = useRef(value);
+  const saved = useRef(value);
+  const save = useRef(onSave);
+  save.current = onSave;
+  const flush = () => {
+    if (latest.current !== saved.current) {
+      saved.current = latest.current;
+      save.current(latest.current);
+    }
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => flush, []);
+  return <textarea className="input" style={style} defaultValue={value} placeholder={placeholder} onChange={(e) => (latest.current = e.target.value)} onBlur={flush} />;
 }

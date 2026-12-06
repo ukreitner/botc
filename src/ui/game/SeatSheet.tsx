@@ -5,9 +5,9 @@ import { ArrowLeftRight, ChevronLeft, ChevronRight, Eye, HeartPulse, Pencil, Plu
 import type { Game, Seat } from '../../engine/types';
 import { defaultAlignment, jinxesAmong, makeLookup } from '../../engine/data';
 import { addReminder, kill, removeReminder, revive, setCharacter, update, log } from '../../engine/game';
-import { commit, useApp } from '../../store';
+import { commit, currentGame, useApp } from '../../store';
 import { rulesFor } from '../../rules/registry';
-import { CharArt, HintView, ReminderToken, Sheet, Token, toast } from '../kit';
+import { CharArt, HintView, NoteField, ReminderToken, Sheet, Token, toast } from '../kit';
 import { CharacterPickerSheet } from './pickers';
 import { ActionRunner, type RunnableAction } from './ActionRunner';
 import { perceivedPool } from '../setupHelpers';
@@ -20,8 +20,11 @@ const GENERIC = ['Drunk', 'Poisoned', 'Mad', 'Dead', 'Safe', 'No Ability', 'Used
 
 export function SeatSheet({ game, seatId, onClose }: { game: Game; seatId: string | null; onClose: () => void }) {
   const seat = game.seats.find((s) => s.id === seatId) ?? null;
+  const idx = seat ? game.seats.indexOf(seat) : -1;
+  // The name itself (editable) is in the body; the header just says where they sit.
+  const title = seat ? `Seat ${idx + 1} of ${game.seats.length}${seat.isTraveller ? ' · traveller' : ''}` : undefined;
   return (
-    <Sheet open={!!seat} onClose={onClose} title={seat?.name} full>
+    <Sheet open={!!seat} onClose={onClose} title={title} full>
       {seat && <SeatBody game={game} seat={seat} onClose={onClose} />}
     </Sheet>
   );
@@ -144,7 +147,7 @@ function SeatBody({ game, seat, onClose }: { game: Game; seat: Seat; onClose: ()
           </button>
         )}
         <button
-          className={`seat-act ${seat.alignment}`}
+          className={`seat-act ${seat.alignment === 'good' ? 'evil' : 'good'}`}
           onClick={() =>
             commit(
               update(game, (d) => {
@@ -155,9 +158,21 @@ function SeatBody({ game, seat, onClose }: { game: Game; seat: Seat; onClose: ()
           }
         >
           <ArrowLeftRight />
-          <span>{seat.alignment === 'good' ? 'Good' : 'Evil'}</span>
+          <span>{seat.alignment === 'good' ? 'Make evil' : 'Make good'}</span>
         </button>
-        <button className="seat-act" disabled={!c} onClick={() => showCard({ card: { kind: 'youAre', characters: [seat.perceived ?? seat.character!] }, seatId: seat.id })}>
+        <button
+          className="seat-act"
+          disabled={!c}
+          onClick={() => {
+            if (pool && !seat.perceived) {
+              // Never show a Drunk/Lunatic/Marionette their real token.
+              toast(`Choose who the ${c?.name} thinks they are first`);
+              setPicker('perceived');
+              return;
+            }
+            showCard({ card: { kind: 'youAre', characters: [seat.perceived ?? seat.character!] }, seatId: seat.id });
+          }}
+        >
           <Eye />
           <span>Show token</span>
         </button>
@@ -256,13 +271,14 @@ function SeatBody({ game, seat, onClose }: { game: Game; seat: Seat; onClose: ()
       <div className="label" style={{ margin: '18px 2px 8px' }}>
         Notes
       </div>
-      <textarea
-        className="input"
+      <NoteField
+        key={seat.id}
         style={{ minHeight: 70 }}
-        defaultValue={seat.note}
+        value={seat.note}
         placeholder="Claims, suspicions, what you told them…"
-        onBlur={(e) => {
-          if (e.target.value !== seat.note) commit(update(game, (d) => (d.seats[idx].note = e.target.value)), { undoable: false });
+        onSave={(v) => {
+          const g = currentGame();
+          if (g) commit(update(g, (d) => d.seats.filter((s) => s.id === seat.id).forEach((s) => (s.note = v))), { undoable: false });
         }}
       />
 

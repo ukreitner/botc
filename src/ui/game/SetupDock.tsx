@@ -1,11 +1,11 @@
 // "Before the first night" checklist: assign characters, setup tokens,
 // bluffs, fabled, hand-out, then start the night.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ChevronRight, Dices, Hand, Moon, Plus, RefreshCw, X } from 'lucide-react';
 import type { Game } from '../../engine/types';
 import { FABLED, makeLookup } from '../../engine/data';
 import { setCharacter, startNight, update } from '../../engine/game';
-import { shuffle, checkBag } from '../../engine/setup';
+import { shuffle, checkBag, bagMinus, SEATLESS } from '../../engine/setup';
 import { commit } from '../../store';
 import { CharArt, Sheet, Token, toast } from '../kit';
 import { setupTasks, suggestBluffs } from '../setupHelpers';
@@ -14,6 +14,7 @@ import { CharacterPickerSheet } from './pickers';
 import { HandOut } from './HandOut';
 import { JinxNotes } from '../screens/NewGame';
 import { bell } from '../feedback';
+import { rulesFor } from '../../rules/registry';
 import { useGameUI } from '../gameUi';
 
 export function SetupDock({ game }: { game: Game }) {
@@ -26,13 +27,36 @@ export function SetupDock({ game }: { game: Game }) {
   const openSeat = useGameUI((s) => s.openSeat);
 
   const unassigned = game.seats.filter((s) => !s.character);
+  // Once every seat has a character (e.g. assigned by hand), suggest bluffs if none are set.
+  const allAssigned = unassigned.length === 0 && game.seats.length > 0;
+  useEffect(() => {
+    if (!allAssigned || game.bluffs.some(Boolean) || game.memory['setup:bluffsSuggested']) return;
+    commit(
+      update(game, (d) => {
+        const b = suggestBluffs(d);
+        d.bluffs = [b[0] ?? null, b[1] ?? null, b[2] ?? null];
+        d.memory['setup:bluffsSuggested'] = true;
+      }),
+      { undoable: false },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allAssigned]);
   const bag = (game.memory['setup:bag'] as string[] | undefined) ?? [];
-  const leftover = bag.filter((id) => !game.seats.some((s) => s.character === id));
+  const leftover = bagMinus(
+    bag.filter((id) => !SEATLESS.has(id)),
+    game.seats.map((s) => s.character).filter((x): x is string => !!x),
+  );
   const tasks = setupTasks(game);
   const openTasks = tasks.filter((t) => !t.done);
   const seen = (game.memory['setup:seen'] as string[] | undefined) ?? [];
+  // Hand-out would show a Drunk/Lunatic/Marionette their real token: block it
+  // until the storyteller has chosen what they think they are.
+  const unbelieved = game.seats.filter((s) => s.character && !s.perceived && rulesFor(s.character)?.perceivedPool);
   const inPlay = game.seats.map((s) => s.character).filter((x): x is string => !!x);
-  const chk = checkBag(game.script, game.seats.filter((s) => !s.isTraveller).length, game.seats.filter((s) => !s.isTraveller).map((s) => s.character).filter((x): x is string => !!x));
+  const chk = checkBag(game.script, game.seats.filter((s) => !s.isTraveller).length, [
+    ...game.seats.filter((s) => !s.isTraveller).map((s) => s.character).filter((x): x is string => !!x),
+    ...game.fabled.filter((f) => SEATLESS.has(f)),
+  ]);
   const problems: string[] = [];
   if (unassigned.length) problems.push(`${unassigned.length} seat${unassigned.length === 1 ? ' has' : 's have'} no character`);
   else if (!chk.ok) problems.push(...chk.problems);
@@ -120,7 +144,7 @@ export function SetupDock({ game }: { game: Game }) {
         </div>
       </Step>
 
-      <Step done={game.fabled.length > 0} optional title="Fabled & Loric" sub={game.fabled.length ? game.fabled.map((f) => lookup(f)?.name).join(', ') : 'Optional — e.g. Djinn for jinxes, Sentinel, Toymaker.'}>
+      <Step done={game.fabled.length > 0} optional title="Fabled & Loric" sub={game.fabled.length ? game.fabled.map((f) => lookup(f)?.name).join(', ') : 'e.g. Djinn for jinxes, Sentinel, Toymaker.'}>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           {game.fabled.map((f) => (
             <button key={f} className="chip" onClick={() => commit(update(game, (d) => (d.fabled = d.fabled.filter((x) => x !== f))))}>
@@ -133,8 +157,21 @@ export function SetupDock({ game }: { game: Game }) {
         </div>
       </Step>
 
-      <button className="step-btn" onClick={() => setHandOut(true)} disabled={unassigned.length === game.seats.length}>
-        <Step done={seen.length >= game.seats.length} optional title="Hand out characters" sub={seen.length ? `${seen.length}/${game.seats.length} players have looked` : 'Pass the phone: each player privately sees their token.'} icon={<Hand size={20} color="var(--gold)" />} chevron />
+      <button className="step-btn" onClick={() => setHandOut(true)} disabled={unassigned.length === game.seats.length || unbelieved.length > 0}>
+        <Step
+          done={seen.length >= game.seats.length}
+          optional
+          title="Hand out characters"
+          sub={
+            unbelieved.length
+              ? `First choose who the ${unbelieved.map((s) => lookup(s.character!)?.name).join(' and ')} think${unbelieved.length === 1 ? 's' : ''} they are.`
+              : seen.length
+                ? `${seen.length}/${game.seats.length} players have looked`
+                : 'Pass the phone: each player privately sees their token.'
+          }
+          icon={<Hand size={20} color="var(--gold)" />}
+          chevron
+        />
       </button>
 
       <div style={{ marginTop: 6 }}>

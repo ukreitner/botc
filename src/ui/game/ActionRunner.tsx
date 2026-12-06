@@ -11,6 +11,8 @@ import { commit } from '../../store';
 import { HintView, Sheet, toast } from '../kit';
 import { CharacterGrid, PlayerList } from './pickers';
 import { useApp } from '../../store';
+import { followUpHints } from '../../engine/hints';
+import { useGameUI } from '../gameUi';
 
 export interface RunnableAction {
   title: string;
@@ -43,8 +45,12 @@ export function ActionRunner({ game, action, onClose }: { game: Game; action: Ru
   const effects = ready ? safe(() => action.resolve(choice), [] as Effect[]) : [];
 
   const apply = (fx: Effect[]) => {
-    commit(applyEffects(game, fx));
+    const next = applyEffects(game, fx);
+    commit(next);
     toast('Done', { label: 'Undo', run: () => useApp.getState().undo() });
+    // A madness execution / day death can trigger others (Evil Twin, Klutz, Sweetheart...): show them in the day dock.
+    const follow = followUpHints(game, next, fx);
+    if (follow.length) useGameUI.setState({ afterVote: follow });
   };
 
   return (

@@ -486,6 +486,18 @@ describe('Professor', () => {
   });
 });
 
+describe('Professor (same night)', () => {
+  it('can resurrect a Townsfolk the Assassin killed earlier tonight', () => {
+    let g = toNight(game('bmr', [['Ana', 'po'], ['Ben', 'professor'], ['Cat', 'assassin'], ['Dan', 'fool'], ['Eve', 'gambler']]), 2);
+    g = resolve(g, stepFor(g, 'assassin'), { targets: ids(g, 'Dan') });
+    expect(g.night?.pendingDeaths.map((p) => p.seatId)).toEqual(ids(g, 'Dan'));
+    expect(illegal(g, stepFor(g, 'professor'), 'Dan')).toBe(null);
+    g = resolve(g, stepFor(g, 'professor'), { targets: ids(g, 'Dan') });
+    g = dawn(g);
+    expect(seat(g, 'Dan').dead).toBe(false);
+  });
+});
+
 describe('Chambermaid', () => {
   it('counts players who wake for their own ability tonight (before or after)', () => {
     let g = toNight(game('bmr', [['Ana', 'po'], ['Ben', 'innkeeper'], ['Cat', 'godfather'], ['Dan', 'chambermaid'], ['Eve', 'gossip'], ['Fay', 'tinker'], ['Gus', 'gambler']]), 2);
@@ -507,15 +519,26 @@ describe('Chambermaid', () => {
 describe('Goon', () => {
   it('the first chooser is drunk (their ability fails) and the Goon turns their alignment', () => {
     let g = toNight(game('bmr', [['Ana', 'po'], ['Ben', 'goon'], ['Cat', 'godfather'], ['Dan', 'chambermaid'], ['Eve', 'gambler']]), 2);
+    const o = outcome(g, stepFor(g, 'po'), { targets: ids(g, 'Ben') });
+    expect(o.hints.find((x) => x.source === 'goon')?.text).toContain('Ana');
     g = resolve(g, stepFor(g, 'po'), { targets: ids(g, 'Ben') });
-    expect(g.night?.pendingDeaths.length).toBe(1);
-    const h = standingHints(g).find((x) => x.source === 'goon');
-    expect(h?.text).toContain('Ana');
-    g = applyEffects(g, h!.effects!);
     expect(labels(g, 'Ana')).toEqual(['Drunk']);
     expect(g.night?.pendingDeaths).toEqual([]);
     expect(seat(g, 'Ben').alignment).toBe('evil');
     expect(standingHints(g).some((x) => x.source === 'goon')).toBe(false);
+  });
+});
+
+describe('Goon (second chooser)', () => {
+  it("only the first chooser is affected: the Innkeeper is drunk, a later Devil's Advocate works", () => {
+    let g = toNight(game('bmr', [['Ana', 'po'], ['Ben', 'goon'], ['Cat', 'devilsadvocate'], ['Dan', 'innkeeper'], ['Eve', 'gambler']]), 2);
+    g = resolve(g, stepFor(g, 'innkeeper'), { targets: ids(g, 'Ben', 'Eve'), yes: false });
+    expect(labels(g, 'Dan')).toEqual(['Drunk']);
+    expect(labels(g, 'Ben')).toEqual([]);
+    g = resolve(g, stepFor(g, 'devilsadvocate'), { targets: ids(g, 'Ben') });
+    expect(labels(g, 'Ben')).toEqual(['Survives Execution']);
+    expect(labels(g, 'Cat')).toEqual([]);
+    expect(seat(g, 'Ben').alignment).toBe('good');
   });
 });
 
@@ -541,5 +564,43 @@ describe('Tinker', () => {
     const d = toDay(base({ Gus: 'tinker' }), 1);
     const act = rulesFor('tinker')!.day![0];
     expect(act.available!(ctxFor(d, 'tinker', 'Gus'))).toBe(true);
+  });
+});
+
+describe('Godfather setup', () => {
+  it('accepts -1 or +1 Outsider', async () => {
+    const { checkBag } = await import('../../engine/setup');
+    const s = game('bmr', []).script;
+    const plus = ['po', 'godfather', 'devilsadvocate', 'lunatic', 'goon', 'moonchild', 'exorcist', 'innkeeper', 'courtier', 'gambler', 'grandmother', 'tealady'];
+    expect(checkBag(s, 12, plus).ok).toBe(true);
+    const minus = ['po', 'godfather', 'devilsadvocate', 'lunatic', 'exorcist', 'innkeeper', 'courtier', 'gambler', 'grandmother', 'tealady', 'fool', 'sailor'];
+    expect(checkBag(s, 12, minus).ok).toBe(true);
+    const none = ['po', 'godfather', 'devilsadvocate', 'lunatic', 'goon', 'exorcist', 'innkeeper', 'courtier', 'gambler', 'grandmother', 'tealady', 'fool'];
+    expect(checkBag(s, 12, none).ok).toBe(false);
+  });
+});
+
+describe('Execution triggers', () => {
+  it("Devil's Advocate: executed player gets a one-tap survive; the execution still counts", async () => {
+    const { executionDeathHints } = await import('../../engine/hints');
+    let g = toNight(base({ Cat: 'devilsadvocate' }), 1);
+    g = resolve(g, stepFor(g, 'devilsadvocate'), { targets: ids(g, 'Fay') });
+    g = toDay(g, 1);
+    const h = executionHints(g, seat(g, 'Fay').id).find((x) => x.source === 'devilsadvocate');
+    expect(h?.effects?.length).toBeTruthy();
+    g = dayExecute(g, 'Fay');
+    expect(seat(g, 'Fay').dead).toBe(true);
+    expect(executionDeathHints(g, seat(g, 'Fay').id)).toEqual([]);
+    g = applyEffects(g, h!.effects!);
+    expect(seat(g, 'Fay').dead).toBe(false);
+    expect(g.executions.filter((e) => e.day === 1)).toMatchObject([{ seatId: seat(g, 'Fay').id, died: false }]);
+  });
+  it('executing an Outsider surfaces the Godfather and the Moonchild', async () => {
+    const { executionDeathHints } = await import('../../engine/hints');
+    let g = toDay(base({ Dan: 'moonchild' }), 1);
+    g = dayExecute(g, 'Dan');
+    const srcs = executionDeathHints(g, seat(g, 'Dan').id).map((x) => x.source);
+    expect(srcs).toContain('godfather');
+    expect(srcs).toContain('moonchild');
   });
 });

@@ -46,6 +46,11 @@ function alignmentTask(id: string, name: string): SetupTask {
     id: `${id}:alignment`,
     label: `Choose the ${name}'s alignment`,
     choose: { yesNo: { prompt: `Is the ${name} good or evil?`, yes: 'Good', no: 'Evil' } },
+    // Start from the alignment already given when the Traveller was seated.
+    suggest: (ctx) => {
+      const s = ctx.h.holders(id)[0];
+      return s ? { targets: [], characters: [], yes: s.alignment !== 'evil' } : null;
+    },
     resolve: (ctx, c) => [
       ...ctx.h.holders(id).map((s): Effect => ({ type: 'setAlignment', seatId: s.id, alignment: c.yes === false ? 'evil' : 'good' })),
       { type: 'memory', key: `${id}:alignmentSet`, value: true },

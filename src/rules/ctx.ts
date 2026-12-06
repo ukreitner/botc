@@ -75,6 +75,11 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>, cha
     for (const r of s.reminders) {
       if (IMPAIR.test(r.label) && !NOT_IMPAIR.test(r.label)) out.push(`${char(r.source)?.name ?? 'Marker'}: ${r.label}`);
     }
+    // Xaan: on night X (its "X" reminder, until dusk) every Townsfolk is poisoned.
+    if (char(s.character ?? '')?.team === 'townsfolk')
+      for (const x of game.seats)
+        if (x.character === 'xaan' && !x.dead && x.reminders.some((r) => r.source === 'xaan' && r.label === 'X') && impairments(x).length === 0)
+          out.push(`Xaan: night X — every Townsfolk is poisoned`);
     // Minstrel: "all other players (except Travellers) are drunk until dusk tomorrow".
     if (!s.isTraveller)
       for (const o of game.seats)
@@ -108,7 +113,9 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>, cha
     aliveInPlay: (cid) => game.seats.some((s) => s.character === cid && !s.dead),
     aliveNeighbours: (seat, opts) => {
       const skip = opts?.skip ?? (() => false);
-      const ok = (s: Seat) => !s.dead && !skip(s);
+      // Killed earlier tonight (death queued for dawn) is not alive either.
+      const pending = new Set(game.night?.pendingDeaths.map((p) => p.seatId) ?? []);
+      const ok = (s: Seat) => !s.dead && !pending.has(s.id) && !skip(s);
       const l = findNeighbour(seat, -1, ok);
       const r = findNeighbour(seat, 1, ok);
       if (!l || !r) return null;

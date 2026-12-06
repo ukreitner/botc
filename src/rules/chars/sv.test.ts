@@ -108,6 +108,18 @@ describe('Flowergirl & Town Crier', () => {
     expect(info(n2, stepFor(n2, 'flowergirl'))?.cards?.[0].kind).toBe('yes');
   });
 
+  it('Flowergirl: a player made the Demon tonight (Pit-Hag) did not vote as the Demon', () => {
+    let g = toDay(game('sv', [['A', 'vortox'], ['B', 'flowergirl'], ['C', 'pithag'], ['D', 'savant'], ['E', 'oracle']]), 1);
+    g = nominate(g, seat(g, 'E').id, seat(g, 'D').id);
+    g = closeVote(g, g.nominations[0].id, ids(g, 'E'));
+    let n2 = toNight(g, 2);
+    n2 = resolve(n2, stepFor(n2, 'pithag'), { targets: ids(n2, 'E'), characters: ['nodashii'] });
+    expect(seat(n2, 'E').character).toBe('nodashii');
+    const r = info(n2, stepFor(n2, 'flowergirl'))!;
+    expect(r.cards?.[0].kind).toBe('no');
+    expect(texts(r.caveats!)).toMatch(/changed character tonight/);
+  });
+
   it('Flowergirl does not wake on the first night', () => {
     const g = toNight(game('sv', [['A', 'vortox'], ['B', 'flowergirl'], ['C', 'witch'], ['D', 'oracle'], ['E', 'sage']]), 1);
     expect(steps(g).some((s) => s.characterId === 'flowergirl')).toBe(false);
@@ -217,6 +229,8 @@ describe('Snake Charmer', () => {
     expect(seat(g, 'A').character).toBe('snakecharmer');
     expect(seat(g, 'A').alignment).toBe('good');
     expect(labels(g, 'A')).toContain('Poisoned');
+    // The new Snake Charmer (old Demon) doesn't choose again tonight.
+    expect(stepFor(g, 'snakecharmer', 'A').wakes).toBe('Became the Snake Charmer tonight');
   });
 
   it('choosing a non-Demon, or while poisoned, does nothing', () => {
@@ -234,14 +248,22 @@ describe('Snake Charmer', () => {
 
 describe('Sage', () => {
   it('wakes only if killed by the Demon tonight, and is shown the Demon', () => {
-    let g = toNight(game('sv', [['A', 'vortox'], ['B', 'sage'], ['C', 'witch'], ['D', 'oracle'], ['E', 'savant']]), 2);
+    let g = toNight(game('sv', [['A', 'nodashii'], ['B', 'sage'], ['C', 'witch'], ['D', 'oracle'], ['E', 'savant']]), 2);
     expect(stepFor(g, 'sage').wakes).not.toBe(true);
-    g = resolve(g, stepFor(g, 'vortox'), { targets: ids(g, 'B') });
+    g = resolve(g, stepFor(g, 'nodashii'), { targets: ids(g, 'B') });
     const st = stepFor(g, 'sage');
     expect(st.wakes).toBe(true);
     const r = info(g, st)!;
     expect(r.cards![0].players).toContain(seat(g, 'A').id);
     expect(r.cards![0].players).toHaveLength(2);
+  });
+
+  it('Vortox: neither player shown is the Demon', () => {
+    let g = toNight(game('sv', [['A', 'vortox'], ['B', 'sage'], ['C', 'witch'], ['D', 'oracle'], ['E', 'savant']]), 2);
+    g = resolve(g, stepFor(g, 'vortox'), { targets: ids(g, 'B') });
+    const r = info(g, stepFor(g, 'sage'))!;
+    expect(r.cards![0].players).toHaveLength(2);
+    expect(r.cards![0].players).not.toContain(seat(g, 'A').id);
   });
 
   it('a Pit-Hag “arbitrary” death does not wake the Sage', () => {
@@ -340,6 +362,8 @@ describe('Fang Gu', () => {
     const st = stepFor(g, 'fanggu');
     expect(texts(hints(g, st, { targets: ids(g, 'B') }))).toMatch(/Jump!/);
     g = resolve(g, st, { targets: ids(g, 'B') });
+    // The new Fang Gu doesn't attack again tonight.
+    expect(stepFor(g, 'fanggu', 'B').wakes).toMatch(/Became the Fang Gu tonight/);
     g = dawn(g);
     expect(seat(g, 'B').character).toBe('fanggu');
     expect(seat(g, 'B').alignment).toBe('evil');
@@ -619,5 +643,39 @@ describe('outcome integration', () => {
     const o = outcome(g, stepFor(g, 'snakecharmer'), { targets: ids(g, 'A') });
     expect(o.effects).toEqual([]);
     expect(texts(o.hints)).toMatch(/drunk or poisoned/);
+  });
+});
+
+describe('Vortox: the computed answer is the false one', () => {
+  it('Clockmaker / Oracle numbers and Seamstress yes/no are flipped; Dreamer shows two wrong characters; a drunk Townsfolk is untouched', () => {
+    let g = toNight(game('sv', [['A', 'vortox'], ['B', 'clockmaker'], ['C', 'dreamer'], ['D', 'seamstress'], ['E', 'witch'], ['F', 'oracle'], ['G', 'mutant']]), 1);
+    const cm = outcome(g, stepFor(g, 'clockmaker'), {});
+    expect(cm.info?.cards?.[0].number).not.toBe(3);
+    expect(cm.info?.detail).toMatch(/True answer: 3/);
+    const sm = outcome(g, stepFor(g, 'seamstress'), { targets: ids(g, 'B', 'F') });
+    expect(sm.info?.cards?.[0].kind).toBe('no');
+    const dr = outcome(g, stepFor(g, 'dreamer'), { targets: ids(g, 'F') });
+    const chars = dr.info!.cards![0].characters!;
+    expect(chars).toHaveLength(2);
+    expect(chars).not.toContain('oracle');
+    expect(chars.some((x) => ['minion', 'demon'].includes(OFFICIAL[x].team))).toBe(true);
+    g = toNight(game('sv', [['A', 'vortox'], ['B', 'clockmaker', { reminders: [['philosopher', 'Drunk']] }], ['C', 'dreamer'], ['E', 'witch'], ['F', 'oracle']]), 1);
+    expect(outcome(g, stepFor(g, 'clockmaker'), {}).info?.cards?.[0].number).toBe(2);
+  });
+});
+
+describe('No Dashii poison follows the Demon', () => {
+  it('Snake Charmer swap and Pit-Hag move the poison at once', () => {
+    // Ring: A nd, B oracle, C sage, D snakecharmer, E savant, F witch
+    let g = toNight(game('sv', [['A', 'nodashii'], ['B', 'oracle'], ['C', 'sage'], ['D', 'snakecharmer'], ['E', 'savant'], ['F', 'witch']]), 2);
+    g = resolve(g, stepFor(g, 'snakecharmer'), { targets: ids(g, 'A') });
+    // New No Dashii D: nearest Townsfolk C (anticlockwise) and E (clockwise).
+    expect(labels(g, 'C')).toContain('Poisoned');
+    expect(labels(g, 'E')).toContain('Poisoned');
+    expect(labels(g, 'B')).not.toContain('Poisoned');
+    let p = toNight(game('sv', [['A', 'vortox'], ['B', 'oracle'], ['C', 'pithag'], ['D', 'sage'], ['E', 'savant'], ['F', 'mutant']]), 2);
+    p = resolve(p, stepFor(p, 'pithag'), { targets: ids(p, 'D'), characters: ['nodashii'] });
+    expect(labels(p, 'E')).toEqual(['Poisoned']);
+    expect(labels(p, 'B')).toEqual(['Poisoned']);
   });
 });

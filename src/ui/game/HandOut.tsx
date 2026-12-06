@@ -1,6 +1,6 @@
 // Pass-the-phone character hand-out. Each player taps their own name, then
 // holds to reveal; the grimoire is never visible.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, Eye, EyeOff } from 'lucide-react';
 import type { Game, Seat } from '../../engine/types';
 import { makeLookup } from '../../engine/data';
@@ -83,10 +83,32 @@ export function HandOut({ game, open, onClose }: { game: Game; open: boolean; on
         ))}
       </div>
       <div className="handout-foot">
-        <button className="btn primary big block" onClick={onClose}>
-          Storyteller: back to the grimoire
-        </button>
+        <HoldButton onDone={onClose}>Storyteller: hold to return to the grimoire</HoldButton>
       </div>
     </div>
+  );
+}
+
+/** A button that must be held for a moment — keeps players out of the grimoire. */
+function HoldButton({ onDone, children }: { onDone: () => void; children: React.ReactNode }) {
+  const [holding, setHolding] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const start = () => {
+    setHolding(true);
+    timer.current = setTimeout(() => {
+      setHolding(false);
+      buzz(20);
+      onDone();
+    }, 900);
+  };
+  const stop = () => {
+    setHolding(false);
+    if (timer.current) clearTimeout(timer.current);
+  };
+  return (
+    <button className={`btn big block hold-btn ${holding ? 'holding' : ''}`} onPointerDown={start} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop} onContextMenu={(e) => e.preventDefault()}>
+      <span className="hold-fill" />
+      <span style={{ position: 'relative' }}>{children}</span>
+    </button>
   );
 }

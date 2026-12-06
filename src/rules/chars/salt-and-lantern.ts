@@ -8,7 +8,7 @@
 //     Wrecked players (only to a legal target; Ferryman self-return jinx).
 import type { Card, Seat, StepChoice } from '../../engine/types';
 import type { AbilityRules, Effect, Hint, InfoResult, RuleCtx } from '../types';
-import { caveats, characterCard, choosePlayers, isImpaired, moveReminder, notSelf, numberInfo, proposeDeath, protections } from '../common';
+import { caveats, characterCard, choosePlayers, isImpaired, moveReminder, notSelf, numberInfo, proposeDeath, protections, seatCountHidden } from '../common';
 
 const FERRYMAN = 'saltlanternferryman';
 
@@ -42,7 +42,7 @@ function names(seats: Seat[]): string {
 
 /** Seats a seat-counting ability treats as empty: a sober Stowaway (alive or dead, any alignment). */
 function stowawaySkip(ctx: RuleCtx): (s: Seat) => boolean {
-  return (s) => s.character === 'stowaway' && !ctx.h.isDrunkOrPoisoned(s);
+  return seatCountHidden(ctx);
 }
 
 function stowawayCaveats(ctx: RuleCtx): Hint[] {
@@ -181,8 +181,8 @@ function describeCard(ctx: RuleCtx, c: Card): string {
     case 'custom':
       return `“${c.text ?? ''}”`;
     default: {
-      const bits = [chars, players && `pointing at ${players}`, c.text].filter(Boolean);
-      return bits.join(' ') || c.kind;
+      const main = [chars, players && `pointing at ${players}`].filter(Boolean).join(' ');
+      return [main, c.text && `(“${c.text}”)`].filter(Boolean).join(' ') || c.kind;
     }
   }
 }
@@ -440,9 +440,13 @@ const ferryman: AbilityRules = {
       if (!day && !otherDead(ctx, me).length) return 'Nobody else is dead — no crossing';
       return true;
     },
-    choose: choosePlayers(1, 'Which other dead player does the Ferryman choose?', (ctx, s) =>
-      ctx.seat && s.id === ctx.seat.id ? 'Not themself' : isGone(ctx, s) ? null : 'Alive',
-    ),
+    choose: {
+      ...choosePlayers(1, 'Which other dead player does the Ferryman choose?', (ctx, s) =>
+        ctx.seat && s.id === ctx.seat.id ? 'Not themself' : isGone(ctx, s) ? null : 'Alive',
+      ),
+      // Already chose by day: nothing to pick, just resolve the crossing.
+      maxPlayersFn: (ctx) => (ctx.seat && ctx.h.mem(`${FERRYMAN}:chose:${ctx.seat.id}:${ferrymanDeathKey(ctx, ctx.seat)}`) ? 0 : 1),
+    },
     info: (ctx, c) => {
       const o = ferryOutcome(ctx, c);
       if (!o) return null;
@@ -514,6 +518,11 @@ const ferryman: AbilityRules = {
       },
     ];
   },
+  atDawn: (ctx) => {
+    const back = ctx.game.phase.kind === 'day' ? ctx.h.mem<string>(`${FERRYMAN}:returned:${ctx.n}`) : undefined;
+    const s = back ? ctx.h.seatById(back) : undefined;
+    return s && !s.dead ? [{ level: 'rule', text: `Announce: ${s.name} has returned (Ferryman crossing).` }] : [];
+  },
   tips: [
     'Directly choose another dead player (never themself); nobody else dead = no crossing. Not once per game.',
     'Wrecker jinx: if both the chosen dead player and the dead Ferryman are Wrecked, a good Ferryman\'s night choice returns the Ferryman.',
@@ -565,6 +574,7 @@ function ferryOutcome(ctx: RuleCtx, c: StepChoice): { headline: string; detail?:
       { type: 'cancelDeath', seatId: final.id },
       { type: 'revive', seatId: final.id },
       { type: 'reminder', seatId: final.id, source: FERRYMAN, label: 'Crossing' },
+      { type: 'memory', key: `${FERRYMAN}:returned:${ctx.n}`, value: final.id },
       done,
     ],
     hints,
@@ -719,6 +729,21 @@ const wrecker: AbilityRules = {
         text: `Wrecked: ${pair[0].name} ↔ ${pair[1].name}. If ${pending.join(', ')} choose${pending.length === 1 ? 's' : ''} either, resolve on the other (if legal). Don't tell them.`,
       },
     ];
+  },
+  // Fortune Teller / Ravenkeeper rules live elsewhere: redirect their picks here (any player is a legal substitute).
+  redirectChoice: (ctx, cid, actor, choice) => {
+    if (!ctx.seat || ctx.h.holders('wrecker')[0]?.id !== ctx.seat.id) return null;
+    if (!actor || !EXTERNAL_CHOOSERS.includes(cid) || !choice.targets.length) return null;
+    const actx: RuleCtx = { ...ctx, seat: actor, characterId: cid };
+    const hints: Hint[] = [];
+    const targets = choice.targets.map((id) => {
+      const s = ctx.h.seatById(id);
+      if (!s) return id;
+      const r = redirect(actx, s, () => true);
+      if (r.hint) hints.push(r.hint);
+      return r.final.id;
+    });
+    return hints.length ? { choice: { ...choice, targets }, hints } : null;
   },
   tips: [
     'Neither choice may hold a Demon character, even a dead one (v1.3). Recheck after a star pass. The Recluse is legal.',

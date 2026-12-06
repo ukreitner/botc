@@ -107,7 +107,8 @@ export const useApp = create<AppState>((set, get) => ({
   addScript: (s) => set({ scripts: [...get().scripts.filter((x) => x.id !== s.id), s] }),
   removeScript: (id) => set({ scripts: get().scripts.filter((x) => x.id !== id) }),
   rememberNames: (names) => {
-    const clean = names.map((n) => n.trim()).filter(Boolean);
+    // Placeholder names ("Player 3") are not worth remembering.
+    const clean = names.map((n) => n.trim()).filter((n) => n && !/^Player \d+$/i.test(n));
     const merged = [...new Set([...clean, ...get().names])].slice(0, 60);
     set({ names: merged });
   },

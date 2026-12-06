@@ -551,7 +551,8 @@ export const rules: AbilityRules[] = [
             out.push({ type: 'setCharacter', seatId: slot.id, character: m });
             sim.set(slot.id, m);
           });
-          return out;
+          // One line per seat that actually changes (intermediate swaps collapse).
+          return ctx.game.seats.filter((s) => sim.get(s.id) !== s.character).map((s): Effect => ({ type: 'setCharacter', seatId: s.id, character: sim.get(s.id)! }));
         },
         done: (ctx) => {
           const lot = ctx.h.holders('lordoftyphon')[0];
@@ -620,7 +621,13 @@ export const rules: AbilityRules[] = [
       },
     ],
     otherNight: {
-      wake: (ctx) => (ctx.n > 3 ? 'The riot already happened' : true),
+      wake: (ctx) => {
+        if (ctx.n > 3) return 'The riot already happened';
+        // Minions who became Riot on night 3 don't run the Demon's step.
+        const lead = ctx.h.withReminder('riot')[0];
+        if (lead && ctx.seat && lead.id !== ctx.seat.id) return `Became Riot — handled at ${lead.name}'s step`;
+        return true;
+      },
       info: (ctx) => {
         if (ctx.n !== 3) return { headline: `Move the Riot reminder to Day ${ctx.n}. Riot does not kill at night.` };
         const minions = ctx.h.minions();
@@ -665,8 +672,9 @@ export const rules: AbilityRules[] = [
     id: 'yaggababble',
     firstNight: {
       choose: { text: { prompt: 'What is the secret phrase?', placeholder: 'e.g. “I am not the Demon”' } },
-      info: (ctx) => {
-        const phrase = ctx.seat ? ctx.h.mem<string>(`yaggababble:phrase:${ctx.seat.id}`) : undefined;
+      info: (ctx, c) => {
+        // The phrase being typed right now, else the one already recorded.
+        const phrase = c.note || (ctx.seat ? ctx.h.mem<string>(`yaggababble:phrase:${ctx.seat.id}`) : undefined);
         return {
           headline: phrase ? `Show the secret phrase: “${phrase}”` : 'Show the Yaggababble their secret phrase (written, not spoken)',
           cards: [{ kind: 'custom', text: phrase ? `YOUR PHRASE IS: ${phrase}` : 'YOUR PHRASE IS…' }],

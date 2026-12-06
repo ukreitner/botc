@@ -1,7 +1,7 @@
 // Engine-level mechanisms shared by every character file.
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyEffects, customScript, game, ids, outcome, patchRules, resolve, seat, stepFor, steps, toDay, toNight } from './util';
-import { closeVote, execute, nominate, onTheBlock, update, setCharacter, voteThreshold, voteThresholdFor } from '../engine/game';
+import { closeVote, execute, exile, kill, nominate, onTheBlock, update, setCharacter, voteThreshold, voteThresholdFor } from '../engine/game';
 import { dayActionOutcome, dayActionsFor, standingHints, voteClosedHints } from '../engine/hints';
 import { makeCtx } from '../rules/ctx';
 import { demonNoKillKey, exorcisedKey, maxPlayers, proposeDeath } from '../rules/common';
@@ -73,6 +73,18 @@ describe('votes', () => {
     expect(voteThresholdFor(g, g.nominations[0])).toBe(1);
     expect(onTheBlock(g, 1)?.nomination.nominee).toBe(seat(g, 'Ana').id);
     expect(voteThresholdFor(g, { ...g.nominations[0], exile: true })).toBe(4);
+  });
+
+  it('exile threshold counts dead players; exile kills the traveller', () => {
+    let g = toDay(tb7(), 1);
+    g = update(g, (d) => kill(d, seat(d, 'Ben').id, 'day'));
+    g = update(g, (d) => kill(d, seat(d, 'Ana').id, 'day'));
+    expect(voteThreshold(g)).toBe(3);
+    g = nominate(g, seat(g, 'Ben').id, seat(g, 'Cat').id, true);
+    expect(voteThresholdFor(g, g.nominations[0])).toBe(4);
+    g = exile(g, seat(g, 'Cat').id);
+    expect(seat(g, 'Cat').dead).toBe(true);
+    expect(g.executions.length).toBe(0);
   });
 
   it('voteClosedHints runs onVoteClosed with the nomination', () => {

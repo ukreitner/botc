@@ -3,6 +3,7 @@
 // returns to the home screen — never exits mid-game by accident.
 import { create } from 'zustand';
 import { useEffect } from 'react';
+import type { Script } from '../engine/types';
 
 export type Route = 'home' | 'new' | 'game' | 'library';
 
@@ -15,13 +16,36 @@ interface NavState {
   route: Route;
   overlays: Overlay[];
   go: (r: Route) => void;
+  /** Start the new-game wizard at the characters step with this script and these players. */
+  newGamePreset: { script: Script; names: string[] } | null;
+}
+
+// Remember the route for this tab, so a reload (or the OS killing the tab)
+// lands back in the game instead of on the home screen.
+const ROUTE_KEY = 'grimoire.route';
+function saveRoute(r: Route) {
+  try {
+    sessionStorage.setItem(ROUTE_KEY, r);
+  } catch {
+    /* ignore */
+  }
+}
+function savedRoute(): Route {
+  try {
+    const r = sessionStorage.getItem(ROUTE_KEY);
+    return r === 'game' || r === 'library' ? r : 'home';
+  } catch {
+    return 'home';
+  }
 }
 
 export const useNav = create<NavState>((set) => ({
-  route: 'home',
+  route: typeof window !== 'undefined' ? savedRoute() : 'home',
   overlays: [],
+  newGamePreset: null,
   go: (route) => {
     set({ route });
+    saveRoute(route);
     if (route !== 'home') history.pushState({ route }, '');
   },
 }));
@@ -30,6 +54,8 @@ let ignorePop = 0;
 
 if (typeof window !== 'undefined') {
   history.replaceState({ route: 'home' }, '');
+  const r = useNav.getState().route;
+  if (r !== 'home') history.pushState({ route: r }, '');
   window.addEventListener('popstate', () => {
     if (ignorePop > 0) {
       ignorePop--;
@@ -42,7 +68,10 @@ if (typeof window !== 'undefined') {
       top.close();
       return;
     }
-    if (route !== 'home') useNav.setState({ route: 'home' });
+    if (route !== 'home') {
+      useNav.setState({ route: 'home' });
+      saveRoute('home');
+    }
   });
 }
 

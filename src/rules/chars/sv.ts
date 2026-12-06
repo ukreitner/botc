@@ -60,8 +60,8 @@ function ringDistance(ctx: RuleCtx, a: Seat, b: Seat): number {
 }
 
 /** Nearest Townsfolk counter-clockwise & clockwise (dead or alive; skipping everyone else). */
-function townsfolkNeighbours(ctx: RuleCtx, seat: Seat): Seat[] {
-  const nb = ctx.h.neighbours(seat, { skip: (s) => s.id === seat.id || ctx.h.team(s) !== 'townsfolk' });
+function townsfolkNeighbours(ctx: RuleCtx, seat: Seat, teamOf: (s: Seat) => string | undefined = (s) => ctx.h.team(s)): Seat[] {
+  const nb = ctx.h.neighbours(seat, { skip: (s) => s.id === seat.id || teamOf(s) !== 'townsfolk' });
   if (!nb) return [];
   return nb[0].id === nb[1].id ? [nb[0]] : [nb[0], nb[1]];
 }
@@ -160,6 +160,19 @@ function dreamer(ctx: RuleCtx, c: StepChoice): InfoResult | null {
     : goodPool(ctx);
   const others = opts.filter((x) => x !== real);
   const fake = others.find((x) => notInPlay.has(x)) ?? others[0];
+  if (vortoxed(ctx)) {
+    // Vortox: both characters must be wrong — one good, one evil.
+    const evilFake = [...ctx.h.scriptCharacters('minion'), ...ctx.h.scriptCharacters('demon')].filter((x) => x !== real);
+    const goodFake = goodPool(ctx).filter((x) => x !== real);
+    const pickFake = (xs: string[]) => xs.find((x) => notInPlay.has(x)) ?? xs[0];
+    const shownV = [pickFake(goodFake), pickFake(evilFake)].filter(Boolean) as string[];
+    return {
+      headline: `Vortox: show ${shownV.map((x) => ctx.h.charName(x)).join(' & ')} (both wrong)`,
+      detail: `${t.name} is really the ${ctx.h.charName(real)}. Any good + evil pair that excludes it works.`,
+      cards: [{ kind: 'characters', characters: shownV, text: 'One of these is correct' }],
+      caveats: caveats(ctx),
+    };
+  }
   const shown = fake ? (good ? [real, fake] : [fake, real]) : [real];
   return {
     headline: `Show ${shown.map((x) => ctx.h.charName(x)).join(' & ')}`,
@@ -169,9 +182,29 @@ function dreamer(ctx: RuleCtx, c: StepChoice): InfoResult | null {
   };
 }
 
+/** A sober Townsfolk while the Vortox lives: their information must be false. */
+function vortoxed(ctx: RuleCtx): boolean {
+  return !!ctx.seat && ctx.h.vortoxActive() && ctx.h.team(ctx.seat) === 'townsfolk' && !isImpaired(ctx);
+}
+
+/** Seats whose character changed tonight (Pit-Hag, Fang Gu jump, Snake Charmer, Barber): they weren't that character during the day. */
+function changedTonight(ctx: RuleCtx): Set<string> {
+  const out = new Set<string>();
+  for (const l of ctx.game.log) if (l.kind === 'character' && l.phase === 'night' && l.n === ctx.n) for (const id of l.seats ?? []) out.add(id);
+  return out;
+}
+
+/** Caveat when "who was the Demon/Minion today" may differ from now. */
+function changedCaveat(ctx: RuleCtx, changed: Set<string>, what: string): Hint[] {
+  return changed.size
+    ? [{ level: 'info', text: `${[...changed].map((id) => ctx.h.name(id)).join(', ')} changed character tonight — answer about who was ${what} during the day.` }]
+    : [];
+}
+
 function flowergirl(ctx: RuleCtx): InfoResult {
   const day = ctx.n - 1;
-  const demons = new Set(ctx.h.demons().map((s) => s.id));
+  const changed = changedTonight(ctx);
+  const demons = new Set(ctx.h.demons().filter((s) => !changed.has(s.id)).map((s) => s.id));
   const voted = nominationsOn(ctx, day).filter((n) => n.votes.some((v) => demons.has(v)));
   const names = [...new Set(voted.flatMap((n) => n.votes.filter((v) => demons.has(v))))].map((id) => ctx.h.name(id));
   return yesNoInfo(
@@ -179,20 +212,21 @@ function flowergirl(ctx: RuleCtx): InfoResult {
     voted.length
       ? `${names.join(' & ')} (Demon) voted on day ${day}: for ${voted.map((n) => ctx.h.name(n.nominee)).join(', ')}.`
       : `The Demon did not vote on any nomination on day ${day}.`,
-    caveats(ctx),
+    [...caveats(ctx), ...changedCaveat(ctx, changed, 'the Demon')],
   );
 }
 
 function townCrier(ctx: RuleCtx): InfoResult {
   const day = ctx.n - 1;
-  const minions = new Set(ctx.h.minions().map((s) => s.id));
+  const changed = changedTonight(ctx);
+  const minions = new Set(ctx.h.minions().filter((s) => !changed.has(s.id)).map((s) => s.id));
   const noms = nominationsOn(ctx, day).filter((n) => minions.has(n.nominator));
   return yesNoInfo(
     noms.length > 0,
     noms.length
       ? `${noms.map((n) => `${ctx.h.name(n.nominator)} nominated ${ctx.h.name(n.nominee)}`).join('; ')} (day ${day}).`
       : `No Minion nominated on day ${day}.`,
-    caveats(ctx),
+    [...caveats(ctx), ...changedCaveat(ctx, changed, 'a Minion')],
   );
 }
 
@@ -264,6 +298,7 @@ function philosopherAction(): NightAction {
     choose: {
       characters: 1,
       characterPool: (ctx) => goodPool(ctx).filter((x) => x !== 'philosopher'),
+      minPlayers: 0, // "Done" with no character = not tonight
       prompt: 'Which good character does the Philosopher choose? (none = not tonight)',
     },
     cards: (_ctx, c) => (c.characters[0] ? [{ kind: 'youAre', characters: [c.characters[0]], text: 'You now have this ability' }] : []),
@@ -319,7 +354,10 @@ function snakeSwap(ctx: RuleCtx, c: StepChoice): { effects: Effect[]; hints: Hin
     { type: 'setAlignment', seatId: self.id, alignment: t.alignment },
     { type: 'setAlignment', seatId: t.id, alignment: self.alignment },
     { type: 'reminder', seatId: t.id, source: 'snakecharmer', label: 'Poisoned' },
+    { type: 'memory', key: `snakecharmer:swapped:night${ctx.n}`, value: t.id },
   ];
+  // The No Dashii's poison moves with it at once (the old No Dashii is now a Townsfolk).
+  if (demonChar === 'nodashii') effects.push(...noDashiiPoison(ctx, self, (s) => (s.id === t.id ? 'townsfolk' : ctx.h.team(s))));
   hints.push({
     level: 'rule',
     text: `Swap! ${self.name} becomes the ${ctx.h.charName(demonChar)} (${t.alignment}); ${t.name} becomes the Snake Charmer (${self.alignment}) and is poisoned for the rest of the game. Wake ${t.name} too: YOU ARE Snake Charmer + alignment.`,
@@ -340,6 +378,8 @@ function snakeSwap(ctx: RuleCtx, c: StepChoice): { effects: Effect[]; hints: Hin
 
 function snakeAction(): NightAction {
   return {
+    // The old Demon was only told they are now the Snake Charmer: they don't choose again tonight.
+    wake: (ctx) => (ctx.h.mem<string>(`snakecharmer:swapped:night${ctx.n}`) === ctx.seat?.id ? 'Became the Snake Charmer tonight' : true),
     choose: choosePlayers(1, 'Who does the Snake Charmer choose?', aliveOnly),
     info: (ctx, c) => snakeSwap(ctx, c).info,
     resolve: (ctx, c) => snakeSwap(ctx, c).effects,
@@ -452,10 +492,10 @@ const vigormortisExtra = (ctx: RuleCtx, c: StepChoice, killed: boolean): { effec
   return { effects, hints };
 };
 
-function noDashiiPoison(ctx: RuleCtx, nd: Seat): Effect[] {
+function noDashiiPoison(ctx: RuleCtx, nd: Seat, teamOf?: (s: Seat) => string | undefined): Effect[] {
   return [
     { type: 'removeReminder', source: 'nodashii', label: 'Poisoned' },
-    ...townsfolkNeighbours(ctx, nd).map((s): Effect => ({ type: 'reminder', seatId: s.id, source: 'nodashii', label: 'Poisoned' })),
+    ...townsfolkNeighbours(ctx, nd, teamOf).map((s): Effect => ({ type: 'reminder', seatId: s.id, source: 'nodashii', label: 'Poisoned' })),
   ];
 }
 
@@ -961,6 +1001,7 @@ export const rules: AbilityRules[] = [
         const x = c.characters[0];
         if (!t || !x || isImpaired(ctx) || ctx.h.inPlay(x)) return [];
         const out: Effect[] = [{ type: 'setCharacter', seatId: t.id, character: x, keepAlignment: true }, ...jugglerStart(ctx, t.id, x)];
+        if (x === 'nodashii') out.push(...noDashiiPoison(ctx, t));
         if (ctx.char(x)?.team === 'demon') out.push({ type: 'memory', key: `pithag:arbitrary:night${ctx.n}`, value: t.id });
         return out;
       },
@@ -975,7 +1016,7 @@ export const rules: AbilityRules[] = [
           out.push({ level: 'rule', text: 'A Demon was made: deaths tonight are arbitrary — kill or protect anyone (these deaths are the Pit-Hag’s, not the Demon’s).' });
         if (ctx.h.team(t) === 'demon' && ctx.char(x)?.team !== 'demon')
           out.push({ level: 'warn', text: `${t.name} stops being the Demon — if no Demon remains, good wins.` });
-        if (x === 'nodashii') out.push({ level: 'info', source: 'nodashii', text: 'Place the No Dashii’s Poisoned reminders on its nearest Townsfolk.' });
+        if (x === 'nodashii') out.push({ level: 'info', source: 'nodashii', text: 'The No Dashii’s nearest Townsfolk are poisoned from now on (reminders placed).' });
         if (x === 'eviltwin') out.push({ level: 'info', source: 'eviltwin', text: 'The new Evil Twin needs a twin of the opposite alignment; wake both.' });
         if (x === 'damsel') out.push({ level: 'info', source: 'damsel', text: 'Jinx: you choose which player becomes the Damsel.' });
         if (['cultleader', 'goon', 'ogre', 'politician'].includes(x) && t.alignment === 'evil')
@@ -1087,6 +1128,16 @@ function sageInfo(ctx: RuleCtx): InfoResult | null {
   const self = me(ctx);
   const demon = (killer && ctx.h.holders(killer).find((s) => s.id !== self.id)) ?? ctx.h.demons()[0];
   if (!demon) return null;
+  if (vortoxed(ctx)) {
+    // Vortox: neither player may be the Demon.
+    const two = ctx.game.seats.filter((s) => s.id !== self.id && ctx.h.team(s) !== 'demon' && !s.dead).slice(0, 2);
+    return {
+      headline: `Vortox: point at ${two.map((s) => s.name).join(' & ')} (neither is the Demon)`,
+      detail: `${demon.name} is the ${ctx.h.charName(demon.character)} — do NOT point at them. Any two non-Demons work.`,
+      cards: [{ kind: 'custom', players: two.map((s) => s.id), text: 'One of these players is the Demon' }],
+      caveats: caveats(ctx),
+    };
+  }
   const other = ctx.game.seats.find((s) => s.id !== demon.id && s.id !== self.id && !s.dead && ctx.h.team(s) !== 'demon');
   const players = other ? [demon.id, other.id] : [demon.id];
   const card: Card = { kind: 'custom', players, text: 'One of these players is the Demon' };

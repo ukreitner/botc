@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Check, ChevronDown, ChevronUp, Dices, Plus, Shuffle, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { BUILTIN_SCRIPTS, jinxesAmong, makeLookup, TEAM_LABEL } from '../../engine/data';
-import { checkBag, randomBag, shuffle, MIN_PLAYERS, MAX_PLAYERS } from '../../engine/setup';
+import { checkBag, maxCopies, randomBag, shuffle, MIN_PLAYERS, MAX_PLAYERS, SEATLESS } from '../../engine/setup';
 import { createGame, setCharacter, update } from '../../engine/game';
 import type { Script, Team } from '../../engine/types';
 import { useApp } from '../../store';
@@ -24,9 +24,15 @@ export function NewGame() {
   const saveNewGame = useApp((s) => s.saveNewGame);
   const lastGame = useApp((s) => Object.values(s.games).sort((a, b) => b.createdAt - a.createdAt)[0]);
 
-  const [step, setStep] = useState<Step>(0);
-  const [script, setScript] = useState<Script | null>(null);
-  const [names, setNames] = useState<string[]>(() => (lastGame ? lastGame.seats.filter((s) => !s.isTraveller).map((s) => s.name) : []));
+  // "Same players, new game" jumps straight to the characters step.
+  const [preset] = useState(() => {
+    const p = useNav.getState().newGamePreset;
+    if (p) useNav.setState({ newGamePreset: null });
+    return p;
+  });
+  const [step, setStep] = useState<Step>(preset ? 2 : 0);
+  const [script, setScript] = useState<Script | null>(preset?.script ?? null);
+  const [names, setNames] = useState<string[]>(() => preset?.names ?? (lastGame ? lastGame.seats.filter((s) => !s.isTraveller).map((s) => s.name) : []));
   const [bag, setBag] = useState<string[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [deal, setDeal] = useState<'random' | 'manual'>('random');
@@ -47,8 +53,14 @@ export function NewGame() {
     const clean = names.map((n, i) => n.trim() || `Player ${i + 1}`);
     rememberNames(clean);
     let g = createGame(script, clean);
+    // Seatless tokens (Lil' Monsta) are never dealt: they sit in the middle.
+    const seatless = bag.filter((id) => SEATLESS.has(id));
+    if (seatless.length)
+      g = update(g, (d) => {
+        d.fabled.push(...seatless.filter((id) => !d.fabled.includes(id)));
+      });
     if (deal === 'random' && bag.length) {
-      const dealt = shuffle(bag);
+      const dealt = shuffle(bag.filter((id) => !SEATLESS.has(id)));
       g = update(g, (d) => {
         d.seats.forEach((s, i) => {
           if (dealt[i]) setCharacter(d, s.id, dealt[i]);
@@ -145,16 +157,16 @@ export function NewGame() {
                     <div className="char-grid">
                       {ids.map((id) => {
                         const c = lookup(id)!;
-                        const on = bag.includes(id);
+                        const copies = bag.filter((x) => x === id).length;
+                        const on = copies > 0;
+                        // Legion / Village Idiot: each tap adds a copy, up to the maximum; then clears.
+                        const max = maxCopies(id, check.dist);
                         return (
-                          <button key={id} className={`char-pick ${on ? 'on' : ''} t-${t}`} onClick={() => setBag(on ? bag.filter((x) => x !== id) : [...bag, id])}>
+                          <button key={id} className={`char-pick ${on ? 'on' : ''} t-${t}`} onClick={() => setBag(!on ? [...bag, id] : copies < max ? [...bag, id] : bag.filter((x) => x !== id))}>
                             <Token c={c} size={62} dim={!on && bag.length > 0} />
                             <div className="char-pick-name">{c.name}</div>
-                            {on && (
-                              <div className="char-pick-check">
-                                <Check size={13} />
-                              </div>
-                            )}
+                            {on && <div className="char-pick-check">{copies > 1 ? <span style={{ fontSize: 12, fontWeight: 800 }}>×{copies}</span> : <Check size={13} />}</div>}
+                            {max > 1 && on && <div className="tiny faint">{copies < max ? 'tap: +1 copy' : 'tap: clear'}</div>}
                             {rulesFor(id)?.distribution || /\[/.test(c.ability) ? <div className="char-pick-mod">±</div> : null}
                           </button>
                         );
@@ -211,7 +223,7 @@ function ScriptCard({ s, selected, onClick }: { s: Script; selected: boolean; on
           aria-label="Remove script"
           onClick={() => {
             removeScript(s.id);
-            toast(`Removed ${s.name}`);
+            toast(`Removed ${s.name}`, { label: 'Undo', run: () => useApp.getState().addScript(s) });
           }}
         >
           <X size={16} />
@@ -299,7 +311,7 @@ function PlayersStep({ names, setNames, remembered, onNext }: { names: string[];
               </div>
             ))}
             {names.length === 0 && (
-              <div className="row" style={{ justifyContent: 'center', gap: 8, marginTop: 8 }}>
+              <div className="row" style={{ justifyContent: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                 {[5, 7, 10, 12, 15].map((k) => (
                   <button key={k} className="chip" onClick={() => setNames(Array.from({ length: k }, (_, i) => `Player ${i + 1}`))}>
                     {k} unnamed
