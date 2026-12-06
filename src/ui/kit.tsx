@@ -1,5 +1,5 @@
 // Shared UI primitives: tokens, sheets, hints, toasts.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { X, AlertTriangle, Info, Scale, Trophy } from 'lucide-react';
 import type { Character } from '../engine/types';
@@ -180,16 +180,17 @@ export function Sheet({
   icon?: ReactNode;
 }) {
   useOverlay(open, onClose);
+  const titleId = useId();
   if (!open) return null;
   return (
     <>
       <div className="backdrop" onClick={onClose} />
-      <div className={`sheet ${full ? 'full' : ''}`} role="dialog" aria-modal>
+      <div className={`sheet ${full ? 'full' : ''}`} role="dialog" aria-modal aria-labelledby={title ? titleId : undefined}>
         <div className="sheet-handle" />
         {(title || headExtra) && (
           <div className="sheet-head">
             {icon}
-            <h2>{title}</h2>
+            <h2 id={titleId}>{title}</h2>
             {headExtra}
             <button className="icon-btn" onClick={onClose} aria-label="Close">
               <X />

@@ -21,7 +21,7 @@ function TownView({ game, onClose }: { game: Game; onClose: () => void }) {
   const noms = game.nominations.filter((n) => n.day === day && n.closed);
   const alive = game.seats.filter((s) => !s.dead).length;
   return (
-    <div className="town">
+    <div className="town" role="dialog" aria-modal aria-label="Town square">
       <div className="town-top">
         <div>
           <div className="phase-name" style={{ fontSize: 22 }}>

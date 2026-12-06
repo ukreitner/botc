@@ -4,7 +4,7 @@ import { useApp } from '../../store';
 import { useNav } from '../nav';
 import { phaseLabel } from '../../engine/game';
 import { makeLookup } from '../../engine/data';
-import type { Game } from '../../engine/types';
+import type { Game, Script } from '../../engine/types';
 import { CharArt, Sheet, toast } from '../kit';
 import { SettingsSheet } from './Settings';
 
@@ -179,18 +179,22 @@ function BackupRow() {
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return;
+      let backup: Backup;
       try {
-        const data = JSON.parse(await f.text());
-        const s = useApp.getState();
-        useApp.setState({
-          games: { ...s.games, ...(data.games ?? {}) },
-          scripts: [...s.scripts, ...((data.scripts ?? []) as typeof s.scripts).filter((x) => !s.scripts.some((y) => y.id === x.id))],
-          names: [...new Set([...s.names, ...(data.names ?? [])])],
-        });
-        toast(`Restored ${Object.keys(data.games ?? {}).length} games`);
-      } catch {
-        toast('That file is not a grimoire backup');
+        backup = parseBackup(JSON.parse(await f.text()));
+      } catch (e) {
+        // Nothing is touched: the current games stay as they are.
+        toast(e instanceof BackupError ? e.message : "That file is not a grimoire backup (it isn't valid JSON).");
+        return;
       }
+      const s = useApp.getState();
+      useApp.setState({
+        games: { ...s.games, ...Object.fromEntries(backup.games.map((g) => [g.id, g])) },
+        scripts: [...s.scripts, ...backup.scripts.filter((x) => !s.scripts.some((y) => y.id === x.id))],
+        names: [...new Set([...s.names, ...backup.names])],
+      });
+      const n = backup.games.length;
+      toast(`Restored ${n} game${n === 1 ? '' : 's'}${backup.scripts.length ? ` and ${backup.scripts.length} script${backup.scripts.length === 1 ? '' : 's'}` : ''}`);
     };
     input.click();
   };
@@ -204,4 +208,37 @@ function BackupRow() {
       </button>
     </div>
   );
+}
+
+class BackupError extends Error {}
+interface Backup {
+  games: Game[];
+  scripts: Script[];
+  names: string[];
+}
+
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+
+function looksLikeGame(g: unknown): g is Game {
+  if (!isObj(g) || typeof g.id !== 'string' || !isObj(g.phase) || typeof g.phase.kind !== 'string') return false;
+  if (!isObj(g.script) || !Array.isArray(g.script.characters)) return false;
+  return Array.isArray(g.seats) && g.seats.every((s) => isObj(s) && typeof s.id === 'string' && typeof s.name === 'string');
+}
+
+function looksLikeScript(s: unknown): s is Script {
+  return isObj(s) && typeof s.id === 'string' && typeof s.name === 'string' && Array.isArray(s.characters);
+}
+
+/** Validate a backup file before touching any saved data. */
+function parseBackup(data: unknown): Backup {
+  const bad = 'That file is not a grimoire backup. Nothing was changed.';
+  if (!isObj(data) || !('games' in data || 'scripts' in data)) throw new BackupError(bad);
+  if (data.games !== undefined && !isObj(data.games)) throw new BackupError(bad);
+  if (data.scripts !== undefined && !Array.isArray(data.scripts)) throw new BackupError(bad);
+  const games = Object.values((data.games as Record<string, unknown>) ?? {});
+  const scripts = (data.scripts as unknown[]) ?? [];
+  if (!games.every(looksLikeGame) || !scripts.every(looksLikeScript)) throw new BackupError('That backup looks damaged, so nothing was restored.');
+  if (!games.length && !scripts.length) throw new BackupError('That backup has no games or scripts in it.');
+  const names = Array.isArray(data.names) ? data.names.filter((n): n is string => typeof n === 'string') : [];
+  return { games, scripts, names };
 }

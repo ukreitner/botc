@@ -518,6 +518,9 @@ const ferryman: AbilityRules = {
       },
     ];
   },
+  // The Crossing marker only flags who came back for the dawn announcement:
+  // it stays through that day and is cleared at the next dusk.
+  expires: { Crossing: 'dusk' },
   atDawn: (ctx) => {
     const back = ctx.game.phase.kind === 'day' ? ctx.h.mem<string>(`${FERRYMAN}:returned:${ctx.n}`) : undefined;
     const s = back ? ctx.h.seatById(back) : undefined;

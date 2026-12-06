@@ -1036,6 +1036,14 @@ export const rules: AbilityRules[] = [
   },
   {
     id: 'mastermind',
+    // The extra day ends with no execution: good wins as night falls (not the next morning).
+    atDusk: (ctx) => {
+      const extra = ctx.h.mem<number>('mastermind:extraDay');
+      const p = ctx.game.phase;
+      if (extra === undefined || p.kind !== 'night' || p.n !== extra + 1) return [];
+      if (ctx.game.executions.some((e) => e.day === extra)) return [];
+      return [{ level: 'win', text: "No one was executed on the Mastermind's extra day — good wins.", effects: [{ type: 'win', winner: 'good', reason: 'No execution on the final day' }], action: 'Good wins' }];
+    },
     onExecute: (ctx, id) => {
       const s = ctx.seat;
       const ex = ctx.h.seatById(id);

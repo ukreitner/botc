@@ -210,6 +210,11 @@ function choiceBrackets(script: Script, bag: string[]): Partial<Distribution>[][
   const lookup = makeLookup(script);
   const out: Partial<Distribution>[][] = [];
   for (const id of bag) {
+    // Sentinel (Fabled): there might be 1 extra or 1 fewer Outsider.
+    if (id === 'sentinel') {
+      out.push([{ outsider: 0 }, { outsider: -1 }, { outsider: 1 }]);
+      continue;
+    }
     const c = lookup(id);
     if (!c || rulesFor(id)?.distribution) continue;
     const m = c.ability.match(/\[([+-]\d+) or ([+-]\d+) (townsfolk|outsiders?|minions?)\]/i);

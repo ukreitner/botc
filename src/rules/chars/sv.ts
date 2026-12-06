@@ -957,6 +957,11 @@ export const rules: AbilityRules[] = [
       if (isImpaired(ctx)) return impairedHint(ctx, 'evil does not win from the twin’s execution');
       return [{ level: 'win', text: `${twin.name}, the good twin, is executed — evil wins.`, effects: [{ type: 'win', winner: 'evil', reason: 'The good twin was executed' }], action: 'Evil wins' }];
     },
+    // While both twins live (and the Evil Twin is sober), a dead Demon does not end the game.
+    modifyWin: (ctx, win) => {
+      const twin = goodTwin(ctx);
+      return win.kind === 'demonDead' && twin && !twin.dead && !me(ctx).dead && !isImpaired(ctx) ? null : undefined;
+    },
     check: (ctx) => {
       const twin = goodTwin(ctx);
       if (!twin || twin.dead || me(ctx).dead || isImpaired(ctx)) return [];

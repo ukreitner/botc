@@ -10,6 +10,8 @@ export type Route = 'home' | 'new' | 'game' | 'library';
 interface Overlay {
   id: string;
   close: () => void;
+  /** Back / Escape can't close it (the hand-out: players hold the phone). */
+  locked?: boolean;
 }
 
 interface NavState {
@@ -64,6 +66,11 @@ if (typeof window !== 'undefined') {
     const { overlays, route } = useNav.getState();
     if (overlays.length) {
       const top = overlays[overlays.length - 1];
+      if (top.locked) {
+        // Put the entry back: only the overlay's own control may close it.
+        history.pushState({ overlay: top.id }, '');
+        return;
+      }
       useNav.setState({ overlays: overlays.slice(0, -1) });
       top.close();
       return;
@@ -73,19 +80,30 @@ if (typeof window !== 'undefined') {
       saveRoute('home');
     }
   });
+  // Escape (keyboards, tablets with covers) closes the top overlay, like Back,
+  // but never leaves a screen.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    const { overlays } = useNav.getState();
+    const top = overlays[overlays.length - 1];
+    if (!top || top.locked) return;
+    e.preventDefault();
+    history.back();
+  });
 }
 
 /**
  * Register an open overlay so Back closes it. Call while mounted:
  * useOverlay(open, onClose).
  */
-export function useOverlay(open: boolean, onClose: () => void) {
+export function useOverlay(open: boolean, onClose: () => void, opts?: { locked?: boolean }) {
   useEffect(() => {
     if (!open) return;
     const id = Math.random().toString(36).slice(2);
     let closedByBack = false;
     const entry: Overlay = {
       id,
+      locked: opts?.locked,
       close: () => {
         closedByBack = true;
         onClose();

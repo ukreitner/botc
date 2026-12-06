@@ -21,7 +21,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
               <div className="title">{r.title}</div>
               <div className="small muted">{r.sub}</div>
             </div>
-            <Toggle on={settings[r.key]} onChange={(v) => set({ [r.key]: v })} />
+            <Toggle on={settings[r.key]} onChange={(v) => set({ [r.key]: v })} label={r.title} />
           </label>
         ))}
       </div>
@@ -29,9 +29,9 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
   );
 }
 
-export function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
-    <button role="switch" aria-checked={on} className={`toggle ${on ? 'on' : ''}`} onClick={() => onChange(!on)}>
+    <button role="switch" aria-checked={on} aria-label={label} className={`toggle ${on ? 'on' : ''}`} onClick={() => onChange(!on)}>
       <span />
     </button>
   );

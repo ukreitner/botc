@@ -135,6 +135,7 @@ function Center({ game }: { game: Game }) {
   const bluffs = game.bluffs.filter((b): b is string => !!b);
   const night = game.phase.kind === 'night' ? buildNight(game) : null;
   const pending = game.night?.pendingDeaths ?? [];
+  const playerViewing = useGameUI((s) => s.playerViewing);
   return (
     <>
       {game.fabled.length > 0 && (
@@ -156,7 +157,7 @@ function Center({ game }: { game: Game }) {
           Dies at dawn: {pending.map((p) => game.seats.find((s) => s.id === p.seatId)?.name).join(', ')}
         </div>
       )}
-      {bluffs.length > 0 && game.phase.kind !== 'over' && (
+      {bluffs.length > 0 && game.phase.kind !== 'over' && !(playerViewing && game.phase.kind === 'night') && (
         <div className="center-bluffs" title="Demon bluffs">
           {bluffs.map((b) => (
             <div key={b} className="center-token">

@@ -23,6 +23,8 @@ export interface StepOutcome {
    * they are recorded: confirmStep(g, step, choice, effects, [...mine, ...outcome.shownTo]).
    */
   shownTo: { seatId: string; card: import('./types').Card }[];
+  /** Quick-show cards the action offers besides any info (Philosopher, Cerenovus, Pit-Hag, Barber...). */
+  cards?: import('./types').Card[];
 }
 
 export function emptyChoice(): StepChoice {
@@ -54,7 +56,10 @@ export function stepOutcome(game: Game, step: NightStep, choice: StepChoice): St
   }
   const info = vortoxInfo(ctx, step, a?.info ? safe(() => a.info!(ctx, choice), null) : null);
   let effects = a?.resolve ? safe(() => a.resolve!(ctx, choice), [] as Effect[]) : [];
-  const hints = a?.hints ? safe(() => a.hints!(ctx, choice), [] as Hint[]) : [];
+  // A deluded seat (Drunk, Lunatic, Marionette) has no such ability: the perceived
+  // character's consequence hints ("is drunk or poisoned — no one dies", "X dies anyway")
+  // would mislead, so only the actual character's asPerceived hints are shown below.
+  const hints = a?.hints && !step.perceivedOnly ? safe(() => a.hints!(ctx, choice), [] as Hint[]) : [];
   if (info?.caveats) hints.unshift(...info.caveats);
   hints.unshift(...redirectHints);
   if (info?.effects) effects = [...effects, ...info.effects];
@@ -88,7 +93,8 @@ export function stepOutcome(game: Game, step: NightStep, choice: StepChoice): St
     const lookup = makeLookup(game.script);
     hints.unshift({ level: 'info', text: `${seat.name} is the ${lookup(step.via)?.name ?? step.via} with the ${lookup(step.characterId)?.name ?? step.characterId} ability.` });
   }
-  return { info, effects, hints, suppressed, shownTo: suppressed ? [] : info?.shownTo ?? [] };
+  const cards = a?.cards ? safe(() => a.cards!(ctx, choice), [] as import('./types').Card[]) : [];
+  return { info, effects, hints, suppressed, shownTo: suppressed ? [] : info?.shownTo ?? [], cards };
 }
 
 /**

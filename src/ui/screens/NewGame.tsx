@@ -85,9 +85,9 @@ export function NewGame() {
         <h2 className="grow">New game</h2>
         <div className="stepper">
           {['Script', 'Players', 'Characters'].map((l, i) => (
-            <button key={l} className={`${i === step ? 'on' : ''} ${i < step ? 'done' : ''}`} disabled={i > step || (i > 0 && !script)} onClick={() => setStep(i as Step)}>
+            <button key={l} aria-current={i === step ? 'step' : undefined} className={`${i === step ? 'on' : ''} ${i < step ? 'done' : ''}`} disabled={i > step || (i > 0 && !script)} onClick={() => setStep(i as Step)}>
               {i < step ? <Check size={13} /> : i + 1}
-              <span>{l}</span>
+              <span className="stepper-label">{l}</span>
             </button>
           ))}
         </div>
@@ -266,7 +266,7 @@ function PlayersStep({ names, setNames, remembered, onNext }: { names: string[];
             }}
           >
             <input className="input grow" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Player ${names.length + 1} name`} enterKeyHint="next" autoFocus={names.length === 0} />
-            <button className="btn primary" style={{ height: 46 }} type="submit" disabled={names.length >= MAX_PLAYERS}>
+            <button className="btn primary" style={{ height: 46 }} type="submit" disabled={names.length >= MAX_PLAYERS} aria-label="Add player">
               <Plus size={18} />
             </button>
           </form>
@@ -298,7 +298,7 @@ function PlayersStep({ names, setNames, remembered, onNext }: { names: string[];
             {names.map((n, i) => (
               <div key={i} className="name-row">
                 <span className="name-idx">{i + 1}</span>
-                <input className="input grow" value={n} onChange={(e) => setNames(names.map((x, k) => (k === i ? e.target.value : x)))} />
+                <input className="input grow" aria-label={`Player ${i + 1} name`} value={n} onChange={(e) => setNames(names.map((x, k) => (k === i ? e.target.value : x)))} />
                 <button className="icon-btn" onClick={() => move(i, -1)} disabled={i === 0} aria-label="Move up">
                   <ChevronUp size={18} />
                 </button>

@@ -242,7 +242,7 @@ function SeatBody({ game, seat, onClose }: { game: Game; seat: Seat; onClose: ()
             <span className="tiny">✕</span>
           </button>
         ))}
-        <button className="reminder-add" onClick={() => setReminderOpen(true)}>
+        <button className="reminder-add" aria-label="Add a reminder" onClick={() => setReminderOpen(true)}>
           <Plus />
         </button>
       </div>

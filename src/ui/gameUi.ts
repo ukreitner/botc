@@ -34,6 +34,8 @@ interface GameUI {
   card: ShowCardState | null;
   /** Seat whose night step is current (glows). */
   acting: string | null;
+  /** A player is looking at the grimoire (Spy, Widow): hide what isn't in it, e.g. the bluffs. */
+  playerViewing: boolean;
   /** Hints raised when the last vote closed (Vizier, Organ Grinder, Bureaucrat...). */
   afterVote: import('../rules/types').Hint[] | null;
   dockOpen: boolean;
@@ -51,6 +53,7 @@ export const useGameUI = create<GameUI>((set, get) => ({
   seatSheet: null,
   card: null,
   acting: null,
+  playerViewing: false,
   afterVote: null,
   dockOpen: true,
   setPick: (pick) => set({ pick }),

@@ -123,6 +123,11 @@ export interface NightAction {
   wake?: (ctx: RuleCtx) => true | string;
   /** What to pick. */
   choose?: ChooseSpec;
+  /**
+   * Preselected choice when the step opens (e.g. the ability already chosen
+   * at setup — Boffin, Storm Catcher). The storyteller can still change it.
+   */
+  suggest?: (ctx: RuleCtx) => StepChoice | null;
   /** Computed info / answer, given the current choice. */
   info?: (ctx: RuleCtx, choice: StepChoice) => InfoResult | null;
   /** Effects proposed when the step is confirmed with this choice. */
@@ -234,6 +239,16 @@ export interface AbilityRules {
    * `base` = the current threshold. Return undefined for no change.
    */
   voteThreshold?: (ctx: RuleCtx, nomination: Nomination, base: number) => number | undefined;
+  /**
+   * Nominations today are not voted on (Riot day 3: every nominee dies and
+   * nominates again). Return the reason, or undefined when voting is normal.
+   */
+  noVote?: (ctx: RuleCtx) => string | undefined;
+  /**
+   * Seats that may still nominate after today's execution (Butcher: "after
+   * the 1st execution, you may nominate again"). ctx.seat = holder.
+   */
+  nominatesAfterExecution?: (ctx: RuleCtx) => string[];
   /**
    * Override whether the first-night Minion info / Demon info step happens:
    * `true` forces it (Toymaker below 7 players), a string skips it with that

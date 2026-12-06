@@ -1,10 +1,10 @@
 // The day: dawn summary, nominations with a clockwise voting sweep,
 // execution, timers, and the move to night.
 import { useEffect, useMemo, useState } from 'react';
-import { Gavel, Hand, Moon, Timer, Megaphone, X, Check, Undo2 } from 'lucide-react';
+import { Gavel, Hand, Moon, Timer, Megaphone, X, Check, Undo2, Zap } from 'lucide-react';
 import type { Game, Nomination } from '../../engine/types';
 import { makeLookup } from '../../engine/data';
-import { applyEffects, closeVote, execute, exile, nominate, onTheBlock, startNight, update, voteCount, voteThresholdFor } from '../../engine/game';
+import { applyEffects, closeVote, execute, exile, nominate, nominatorsAfterExecution, noVoteReason, onTheBlock, startNight, update, voteCount, voteThresholdFor } from '../../engine/game';
 import { duskHints, executionDeathHints, executionHints, followUpHints, genericWin, nominationHints, standingHints, voteClosedHints } from '../../engine/hints';
 import type { Hint } from '../../rules/types';
 import { protectionsDetailed } from '../../rules/common';
@@ -13,6 +13,8 @@ import { commit, useApp } from '../../store';
 import { useGameUI } from '../gameUi';
 import { HintView, Sheet, toast } from '../kit';
 import { bell, buzz } from '../feedback';
+import { rulesFor } from '../../rules/registry';
+import { ActionRunner, type RunnableAction } from './ActionRunner';
 
 export function DayDock({ game }: { game: Game }) {
   const day = game.phase.kind === 'day' ? game.phase.n : 0;
@@ -23,6 +25,31 @@ export function DayDock({ game }: { game: Game }) {
   const today = game.nominations.filter((n) => n.day === day);
   const block = onTheBlock(game, day);
   const executedToday = game.executions.find((e) => e.day === day);
+  // Riot day 3: nominees die, nothing is voted on.
+  const riot = noVoteReason(game);
+  // Butcher: may nominate once more after the day's first execution.
+  const again = executedToday ? nominatorsAfterExecution(game) : [];
+  const secondBlock = (() => {
+    const execs = game.executions.filter((e) => e.day === day);
+    if (execs.length !== 1 || !execs[0].nominationId) return null;
+    const at = game.nominations.findIndex((n) => n.id === execs[0].nominationId);
+    const n = game.nominations.slice(at + 1).filter((x) => x.day === day && x.closed && !x.exile).at(-1);
+    if (!n || n.nominee === execs[0].seatId || voteCount(n) < voteThresholdFor(game, n)) return null;
+    return { nomination: n, votes: voteCount(n) };
+  })();
+  const [fabledAction, setFabledAction] = useState<RunnableAction | null>(null);
+  const fabledActions = game.fabled.flatMap((f) =>
+    (rulesFor(f)?.day ?? []).map((action) => {
+      let avail: true | string = true;
+      try {
+        avail = action.available?.(makeCtx(game, f, null)) ?? true;
+      } catch (e) {
+        console.error(e);
+        avail = 'Error';
+      }
+      return { f, action, avail };
+    }),
+  );
   const threshold = voteThresholdFor(game, { id: '', day, nominator: '', nominee: '', votes: [], closed: false });
   const nightDeaths = game.deaths.filter((d) => d.phase === 'night' && d.n === day);
   // Win conditions first: they matter more than marker housekeeping.
@@ -37,13 +64,28 @@ export function DayDock({ game }: { game: Game }) {
   const travellers = game.seats.filter((s) => s.isTraveller && !exiled(s.id));
   // Nominate: tap nominator then nominee in the circle. Nominating a traveller
   // is a call for exile: anyone (even dead) may call one, at any time.
-  const startNominate = (exileOnly = false) =>
+  const startNominate = (exileOnly = false, only: string[] = []) =>
     setPick({
       key: 'nominate',
       max: 2,
       selected: [],
       prompt: exileOnly ? 'Tap who calls for the exile, then the traveller' : 'Tap the nominator, then the nominee',
       filter: (s, picked) => {
+        if (riot && !exileOnly) {
+          // Riot: the dead nominee nominates next; anyone alive may be nominated, again and again.
+          if (picked.length === 0) return null;
+          if (s.isTraveller) return exiled(s.id) ? 'Already exiled' : null;
+          return s.dead ? 'Dead' : null;
+        }
+        if (only.length) {
+          // Anyone may still call for an exile; only `only` may nominate again.
+          if (picked.length === 0) return null;
+          const by = game.seats.find((x) => x.id === picked[0]);
+          if (s.isTraveller) return exiled(s.id) ? 'Already exiled' : null;
+          if (!only.includes(by?.id ?? '')) return `${by?.name} may only call for an exile`;
+          if (today.some((n) => n.nominee === s.id && !n.exile)) return 'Already nominated today';
+          return null;
+        }
         if (picked.length === 0) {
           if (exileOnly || travellers.length) return null;
           if (s.dead) return 'Dead players cannot nominate';
@@ -59,13 +101,21 @@ export function DayDock({ game }: { game: Game }) {
         return null;
       },
     });
+  const toExecute = !executedToday ? (riot ? null : block) : secondBlock;
   const passedExile = today.find((n) => n.exile && n.closed && !exiled(n.nominee) && voteCount(n) >= voteThresholdFor(game, n));
 
   useEffect(() => {
     if (nominating && pick!.selected.length === 2) {
       const [a, b] = pick!.selected;
       const nominee = game.seats.find((s) => s.id === b);
-      commit(nominate(game, a, b, !!nominee?.isTraveller));
+      let next = nominate(game, a, b, !!nominee?.isTraveller);
+      if (riot && !nominee?.isTraveller) {
+        // No vote: record it closed at 0 and surface the Riot death straight away.
+        next = closeVote(next, next.nominations[next.nominations.length - 1].id, [], 0);
+        const hs = nominationHints(next, a, b);
+        useGameUI.setState({ afterVote: hs.length ? hs : null });
+      }
+      commit(next);
       setPick(null);
       buzz(15);
     }
@@ -120,6 +170,11 @@ export function DayDock({ game }: { game: Game }) {
           ))}
         </div>
       )}
+      {riot && (
+        <div className="hint rule" style={{ marginTop: 8 }}>
+          <div className="small">{riot}</div>
+        </div>
+      )}
       {openVote && <NominationHints game={game} n={openVote} />}
       {afterVote && afterVote.length > 0 && (
         <div className="col" style={{ gap: 6, marginTop: 8 }}>
@@ -137,6 +192,33 @@ export function DayDock({ game }: { game: Game }) {
         </div>
       )}
 
+      {fabledActions.length > 0 && (
+        <div className="col" style={{ gap: 6, marginTop: 10 }}>
+          <div className="label">Fabled & Loric</div>
+          {fabledActions.map(({ f, action, avail }) => (
+            <button
+              key={f + action.id}
+              className="btn block small"
+              disabled={avail !== true}
+              onClick={() =>
+                setFabledAction({
+                  title: action.label,
+                  characterId: f,
+                  seat: null,
+                  choose: action.choose,
+                  resolve: (ch) => action.resolve(makeCtx(game, f, null), ch),
+                  hints: (ch) => action.hints?.(makeCtx(game, f, null), ch) ?? [],
+                })
+              }
+            >
+              <Zap size={15} /> {action.label}
+              {avail !== true && <span className="tiny faint">· {avail}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      <ActionRunner game={game} action={fabledAction} onClose={() => setFabledAction(null)} />
+
       <div className="dock-foot col" style={{ gap: 8 }}>
         {nominating ? (
           <button className="btn block" onClick={() => setPick(null)}>
@@ -145,6 +227,10 @@ export function DayDock({ game }: { game: Game }) {
         ) : openVote ? (
           <button className="btn primary big block" onClick={() => beginVote(openVote)}>
             <Hand size={18} /> Count the votes on {game.seats.find((s) => s.id === openVote.nominee)?.name}
+          </button>
+        ) : executedToday && again.length ? (
+          <button className="btn big block" onClick={() => startNominate(false, again)}>
+            <Megaphone size={18} /> Nominate again ({again.map((id) => game.seats.find((s) => s.id === id)?.name).join(', ')})
           </button>
         ) : (
           <button className="btn big block" onClick={() => startNominate(!!executedToday)} disabled={!!executedToday && !travellers.length}>
@@ -164,13 +250,13 @@ export function DayDock({ game }: { game: Game }) {
             <Gavel size={18} /> Exile {game.seats.find((s) => s.id === passedExile.nominee)?.name} ({voteCount(passedExile)} votes)
           </button>
         )}
-        {block && !executedToday && !openVote && (
+        {toExecute && !openVote && (
           <button
             className="btn danger big block"
             onClick={() => {
-              const target = block.nomination.nominee;
+              const target = toExecute.nomination.nominee;
               const victim = game.seats.find((s) => s.id === target)!;
-              const nominationId = block.nomination.id;
+              const nominationId = toExecute.nomination.id;
               // Protections (Devil's Advocate, Fool, Tea Lady, Sailor...) apply by default;
               // the storyteller can still overrule with one tap.
               let blocking: ReturnType<typeof protectionsDetailed> = [];
@@ -202,7 +288,7 @@ export function DayDock({ game }: { game: Game }) {
               setAfterExec([...triggers, ...(triggers.some((h) => h.effects?.length) ? [] : genericWin(next).filter((h) => h.level === 'win'))]);
             }}
           >
-            <Gavel size={18} /> Execute {game.seats.find((s) => s.id === block.nomination.nominee)?.name} ({block.votes} votes)
+            <Gavel size={18} /> Execute {game.seats.find((s) => s.id === toExecute.nomination.nominee)?.name} ({toExecute.votes} votes)
           </button>
         )}
         <button className="btn block" onClick={() => setConfirmNight(true)}>

@@ -191,6 +191,21 @@ function forcedStarPass(ctx: RuleCtx, imp: Seat): Seat | null {
   return minions.length === 1 ? minions[0] : null;
 }
 
+/** Another Demon is already alive: the star was caught (a star-pass hint was applied before Done). */
+function starCaught(ctx: RuleCtx, imp: Seat): Seat | null {
+  return ctx.h.demons().find((s) => !s.dead && s.id !== imp.id) ?? null;
+}
+
+/** Who catches the star when the storyteller taps Done: the forced Minion, else the first alive Minion clockwise. */
+function starPassHeir(ctx: RuleCtx, imp: Seat): Seat | null {
+  if (starCaught(ctx, imp)) return null;
+  const forced = forcedStarPass(ctx, imp);
+  if (forced) return forced;
+  const n = ctx.game.seats.length;
+  const at = (s: Seat) => (ctx.game.seats.findIndex((x) => x.id === s.id) - ctx.game.seats.findIndex((x) => x.id === imp.id) + n) % n;
+  return [...ctx.h.minions().filter((s) => !s.dead && s.id !== imp.id)].sort((a, b) => at(a) - at(b))[0] ?? null;
+}
+
 /** The Scarlet Woman night step already showed this seat YOU ARE + Imp tonight. */
 function toldTonight(ctx: RuleCtx, s: Seat): boolean {
   return (ctx.game.shown ?? []).some((x) => x.night === ctx.n && x.seatId === s.id && x.card.kind === 'youAre' && (x.card.characters ?? []).includes('imp'));
@@ -200,6 +215,8 @@ function starPassHints(ctx: RuleCtx, imp: Seat): Hint[] {
   const minions = ctx.h.minions().filter((s) => !s.dead && s.id !== imp.id);
   if (!minions.length)
     return [{ level: 'warn', text: 'Star pass, but no Minion is alive: nobody becomes the Imp.' }];
+  const caught = starCaught(ctx, imp);
+  if (caught) return [{ level: 'rule', source: 'imp', text: `Star pass: ${caught.name} is the new Imp; ${imp.name} dies when you tap Done. Wake ${caught.name}: YOU ARE + Imp.` }];
   const forced = forcedStarPass(ctx, imp);
   if (forced)
     return [
@@ -212,9 +229,13 @@ function starPassHints(ctx: RuleCtx, imp: Seat): Hint[] {
             : `Star pass: ${who(ctx, forced)}, the only alive Minion, becomes the Imp when you tap Done. Wake them: YOU ARE + Imp.`,
       },
     ];
+  // Several Minions: the storyteller chooses. Done picks the first clockwise, so the star is never lost.
+  const heir = starPassHeir(ctx, imp)!;
   return [
-    { level: 'rule', text: 'Star pass: choose an alive Minion to become the Imp, then wake them: YOU ARE + Imp. They do not kill tonight.' },
-    ...minions.map<Hint>((m) => ({ level: 'info', source: m.character ?? undefined, text: `${who(ctx, m)} could become the Imp.`, effects: becomeDemon(ctx, m, 'imp', true), action: `${m.name} becomes the Imp` })),
+    { level: 'rule', source: heir.character ?? undefined, text: `Star pass: ${who(ctx, heir)} becomes the Imp when you tap Done, or pick another Minion below. Wake them: YOU ARE + Imp. They do not kill tonight.` },
+    ...minions
+      .filter((m) => m.id !== heir.id)
+      .map<Hint>((m) => ({ level: 'info', source: m.character ?? undefined, text: `${who(ctx, m)} could become the Imp instead.`, effects: becomeDemon(ctx, m, 'imp', true), action: `${m.name} becomes the Imp instead` })),
   ];
 }
 
@@ -640,7 +661,7 @@ export const rules: AbilityRules[] = [
         if (t.id === me.id) {
           // Star pass: the Imp dies now (so only one Imp exists), unless protected.
           if (protections(ctx, me, 'demon', 'imp').length) return out;
-          const heir = forcedStarPass(ctx, me);
+          const heir = starPassHeir(ctx, me);
           return [...out, { type: 'kill', seatId: me.id, cause: 'demon', by: 'imp' }, ...(heir ? becomeDemon(ctx, heir, 'imp', true) : [])];
         }
         return [...out, ...proposeDeath(ctx, t, 'demon').effects];

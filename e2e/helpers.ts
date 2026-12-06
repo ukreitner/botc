@@ -86,3 +86,31 @@ export async function beginFirstNight(page: Page) {
   const anyway = page.getByText('Start the night');
   if (await anyway.isVisible().catch(() => false)) await anyway.click();
 }
+
+/**
+ * Load the app with arbitrary persisted state (several games, custom scripts,
+ * names, settings). `route` is the tab's remembered route ('home' by default).
+ */
+export async function seedApp(
+  page: Page,
+  state: { games?: Game[]; currentId?: string | null; names?: string[]; settings?: Record<string, unknown>; scripts?: unknown[] },
+  route: 'home' | 'game' | 'library' = 'home',
+) {
+  const persisted = {
+    games: Object.fromEntries((state.games ?? []).map((g) => [g.id, g])),
+    currentId: state.currentId ?? null,
+    scripts: state.scripts ?? [],
+    names: state.names ?? [],
+    settings: { sound: false, haptics: false, keepAwake: false, showSolutions: true, bigTokens: false, ...state.settings },
+  };
+  await page.addInitScript(
+    ([s, r]) => {
+      if (sessionStorage.getItem('e2e.seeded')) return; // keep state across reloads
+      sessionStorage.setItem('e2e.seeded', '1');
+      localStorage.setItem('grimoire.v2', s);
+      sessionStorage.setItem('grimoire.route', r);
+    },
+    [JSON.stringify(persisted), route] as const,
+  );
+  await page.goto('./');
+}

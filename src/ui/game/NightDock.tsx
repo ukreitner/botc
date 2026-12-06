@@ -7,7 +7,7 @@ import { GUIDE, makeLookup } from '../../engine/data';
 import { buildNight, type NightStep } from '../../engine/night';
 import { confirmStep, emptyChoice, stepOutcome } from '../../engine/resolve';
 import { applyEffects, markStep, recordShown, startDay, update } from '../../engine/game';
-import { dawnHints, duskHints, holders, standingHints } from '../../engine/hints';
+import { dawnHints, duskHints, genericWin, holders, standingHints } from '../../engine/hints';
 import { makeCtx } from '../../rules/ctx';
 import type { Hint } from '../../rules/types';
 import { maxPlayers } from '../../rules/common';
@@ -19,6 +19,8 @@ import { CardBuilder } from './CardBuilder';
 import { CardFace } from './ShowCard';
 import { describeEffects } from './ActionRunner';
 import { bell, buzz } from '../feedback';
+
+const GRIMOIRE_VIEWERS = new Set(['spy', 'widow']);
 
 export function NightDock({ game }: { game: Game }) {
   const steps = useMemo(() => buildNight(game), [game]);
@@ -40,6 +42,13 @@ export function NightDock({ game }: { game: Game }) {
     useGameUI.setState({ acting: focus?.seatId ?? null });
     return () => useGameUI.setState({ acting: null });
   }, [focus?.seatId]);
+
+  // The Spy and the Widow look at the grimoire: the bluffs aren't part of it.
+  const viewing = focus?.kind === 'character' && GRIMOIRE_VIEWERS.has(focus.characterId ?? '');
+  useEffect(() => {
+    useGameUI.setState({ playerViewing: viewing });
+    return () => useGameUI.setState({ playerViewing: false });
+  }, [viewing]);
 
   const waking = steps.filter((s) => s.wakes === true);
   const idx = waking.findIndex((s) => s.id === focus?.id);
@@ -300,6 +309,8 @@ function DawnView({ game }: { game: Game }) {
   // Hints for "after deaths" — preview on a hypothetical dawn.
   const preview = startDay(game);
   const hints = dawnHints(preview);
+  // The night's deaths can end the game (2 alive, the Demon dead): say so before waking the town.
+  const wins = genericWin(preview).filter((h) => h.level === 'win');
   const steps = buildNight(game);
   const open = steps.filter((s) => s.wakes === true && s.kind === 'character' && !game.night?.done.includes(s.id) && !game.night?.skipped.includes(s.id));
   const names = [...new Set([...died, ...pending.map((p) => p.seatId)])].map((id) => game.seats.find((s) => s.id === id)?.name);
@@ -335,6 +346,9 @@ function DawnView({ game }: { game: Game }) {
         </div>
       )}
       <Hints game={game} hints={hints} />
+      {wins.map((h, i) => (
+        <HintView key={i} hint={h} lookup={lookup} onApply={(hh) => commit(applyEffects(preview, hh.effects ?? []))} />
+      ))}
       <div className="dock-foot">
         <button
           className="btn primary big block"
@@ -364,9 +378,21 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
   const ch = step.action?.choose;
   const ctx = useMemo(() => makeCtx(game, step.characterId!, seat ?? null), [game, step.characterId, seat]);
   const maxP = maxPlayers(ctx, ch);
-  const minP = Math.min(ch?.minPlayers ?? maxP, maxP);
+  // Toymaker: the Demon may choose not to attack (Done with nobody picked).
+  const mayNotAttack = game.fabled.includes('toymaker') && c?.team === 'demon' && game.phase.kind === 'night' && game.phase.n > 1;
+  const minP = mayNotAttack ? 0 : Math.min(ch?.minPlayers ?? maxP, maxP);
   const maxC = ch?.characters ?? 0;
-  const previous = game.night?.choices[step.id];
+  // A step already confirmed tonight reopens with its choice; otherwise the
+  // rules may preselect one (the Boffin ability picked at setup...).
+  const previous =
+    game.night?.choices[step.id] ??
+    (() => {
+      try {
+        return step.action?.suggest?.(ctx) ?? undefined;
+      } catch {
+        return undefined;
+      }
+    })();
   const [choice, setChoice] = useState<StepChoice>(previous ?? emptyChoice());
   const [builder, setBuilder] = useState(false);
   const [reveal, setReveal] = useState(showSolutions);
@@ -378,7 +404,8 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
       pick: {
         key: step.id,
         max: maxP,
-        selected: previous?.targets ?? [],
+        // Keep what's picked so far when the game changes mid-step (a hint applied, a reminder added).
+        selected: choice.targets,
         prompt: ch?.prompt,
         filter: ch?.playerFilter
           ? (s, picked) => {
@@ -525,6 +552,16 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {(outcome.cards?.length ?? 0) > 0 && (
+        <div className="info-cards action-cards">
+          {outcome.cards!.map((card, i) => (
+            <button key={i} className="info-card" onClick={() => show(card)}>
+              <CardFace game={game} card={card} small />
+            </button>
+          ))}
         </div>
       )}
 

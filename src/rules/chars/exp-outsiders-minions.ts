@@ -634,6 +634,11 @@ const MINIONS: AbilityRules[] = [
     ],
     firstNight: {
       choose: { characters: 1, characterPool: boffinPool, prompt: 'Which good ability does the Demon have?' },
+      // The ability chosen at setup is preselected.
+      suggest: (ctx) => {
+        const ab = boffinAbility(ctx);
+        return ab ? { targets: [], characters: [ab] } : null;
+      },
       info: (ctx, c) => {
         const ab = c.characters[0] ?? boffinAbility(ctx);
         const demon = ctx.h.demons()[0];

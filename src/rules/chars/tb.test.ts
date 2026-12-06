@@ -233,7 +233,26 @@ describe('Imp & Scarlet Woman', () => {
   it('star pass below 5 alive: storyteller picks any Minion', () => {
     const g = toNight(game('tb', [['Ana', 'imp'], ['Ben', 'empath'], ['Cat', 'baron'], ['Dan', 'scarletwoman'], ['Eve', 'monk', { dead: true }], ['Fay', 'chef', { dead: true }]]), 3);
     const hs = hints(g, stepFor(g, 'imp'), { targets: ids(g, 'Ana') });
-    expect(hs.map((h) => h.action).filter(Boolean)).toEqual(['Cat becomes the Imp', 'Dan becomes the Imp']);
+    // Done passes to the first Minion clockwise (Cat); the other is one tap away.
+    expect(hs[0].text).toMatch(/Cat \(Baron\) becomes the Imp when you tap Done/);
+    expect(hs.map((h) => h.action).filter(Boolean)).toEqual(['Dan becomes the Imp instead']);
+  });
+  it('star pass with several Minions is never lost, and never makes two Imps', () => {
+    const g0 = toNight(game('tb', [['Ana', 'imp'], ['Ben', 'empath'], ['Cat', 'poisoner'], ['Dan', 'chef'], ['Eve', 'spy'], ['Fay', 'monk'], ['Gus', 'saint']]), 2);
+    const st = stepFor(g0, 'imp');
+    // Just Done: the first Minion clockwise catches the star.
+    let g = resolve(g0, st, { targets: ids(g0, 'Ana') });
+    expect(seat(g, 'Ana').dead).toBe(true);
+    expect(seat(g, 'Cat').character).toBe('imp');
+    expect(seat(g, 'Eve').character).toBe('spy');
+    // Storyteller taps "Eve becomes the Imp instead" first, then Done: only Eve becomes the Imp.
+    const pick = hints(g0, st, { targets: ids(g0, 'Ana') }).find((h) => h.action === 'Eve becomes the Imp instead')!;
+    g = applyEffects(g0, pick.effects!);
+    expect(texts(hints(g, st, { targets: ids(g, 'Ana') }))).toMatch(/Eve is the new Imp/);
+    g = resolve(g, st, { targets: ids(g, 'Ana') });
+    expect(seat(g, 'Ana').dead).toBe(true);
+    expect(seat(g, 'Eve').character).toBe('imp');
+    expect(seat(g, 'Cat').character).toBe('poisoner');
   });
   it('Scarlet Woman becomes the Demon when it is executed with 5+ alive', () => {
     let g = toDay(game('tb', BASE.map((s) => (s[1] === 'poisoner' ? ['Cat', 'scarletwoman'] : s)) as SeatSpec[]), 1);

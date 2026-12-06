@@ -37,6 +37,9 @@ export function ShowCard({ game }: { game: Game }) {
   return (
     <div
       className="showcard"
+      role="dialog"
+      aria-modal
+      aria-label="Card for a player"
       onClick={() => {
         // Log what was shown (Smuggler/Widow replays, game history).
         if (state.seatId && game.phase.kind === 'night' && state.card.kind !== 'youAre') {

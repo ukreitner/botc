@@ -11,7 +11,8 @@ import { Token } from '../kit';
 import { buzz } from '../feedback';
 
 export function HandOut({ game, open, onClose }: { game: Game; open: boolean; onClose: () => void }) {
-  useOverlay(open, onClose);
+  // Locked: Back/Escape must not drop a player into the grimoire; the storyteller holds to exit.
+  useOverlay(open, onClose, { locked: true });
   const [current, setCurrent] = useState<Seat | null>(null);
   const [revealed, setRevealed] = useState(false);
   const lookup = makeLookup(game.script);
@@ -26,7 +27,7 @@ export function HandOut({ game, open, onClose }: { game: Game; open: boolean; on
   if (current) {
     const shown = lookup(current.perceived ?? current.character ?? '');
     return (
-      <div className="handout">
+      <div className="handout" role="dialog" aria-modal aria-label="Hand out characters">
         <div className="handout-top">
           <div className="label">This is for</div>
           <div className="handout-name">{current.name}</div>
@@ -69,7 +70,7 @@ export function HandOut({ game, open, onClose }: { game: Game; open: boolean; on
   }
 
   return (
-    <div className="handout">
+    <div className="handout" role="dialog" aria-modal aria-label="Hand out characters">
       <div className="handout-top">
         <h2 style={{ fontSize: 26 }}>Who are you?</h2>
         <div className="small muted">Tap your name to see your character in private.</div>

@@ -742,6 +742,11 @@ const stormcatcher: AbilityRules = {
   ],
   firstNight: {
     choose: { characters: 1, characterPool: (ctx) => [...ctx.h.scriptCharacters('townsfolk'), ...ctx.h.scriptCharacters('outsider')], prompt: 'Which good character is stormcaught?' },
+    // The character named at setup is preselected.
+    suggest: (ctx) => {
+      const cid = ctx.h.mem<string>('stormcatcher:character');
+      return cid ? { targets: [], characters: [cid] } : null;
+    },
     info: (ctx, c) => {
       const cid = c.characters[0] ?? ctx.h.mem<string>('stormcatcher:character');
       if (!cid) return null;

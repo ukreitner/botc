@@ -7,7 +7,8 @@ import { FABLED, makeLookup } from '../../engine/data';
 import { setCharacter, startNight, update } from '../../engine/game';
 import { shuffle, checkBag, bagMinus, SEATLESS } from '../../engine/setup';
 import { commit } from '../../store';
-import { CharArt, Sheet, Token, toast } from '../kit';
+import { CharArt, HintView, Sheet, Token, toast } from '../kit';
+import { standingHints } from '../../engine/hints';
 import { setupTasks, suggestBluffs } from '../setupHelpers';
 import { ActionRunner, type RunnableAction } from './ActionRunner';
 import { CharacterPickerSheet } from './pickers';
@@ -41,6 +42,22 @@ export function SetupDock({ game }: { game: Game }) {
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allAssigned]);
+  // A bluff that is now in play — or that the Drunk was just told they are — would
+  // out the Demon: swap it for another suggestion.
+  const taken = new Set(game.seats.flatMap((s) => [s.character, s.perceived]).filter((x): x is string => !!x));
+  const clash = game.bluffs.filter((b): b is string => !!b && taken.has(b));
+  useEffect(() => {
+    if (!clash.length) return;
+    commit(
+      update(game, (d) => {
+        const fresh = suggestBluffs(d).filter((b) => !d.bluffs.includes(b));
+        d.bluffs = d.bluffs.map((b) => (b && taken.has(b) ? fresh.shift() ?? null : b));
+      }),
+      { undoable: false },
+    );
+    toast(`Bluff replaced: ${clash.map((b) => lookup(b)?.name).join(', ')} is in play`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clash.join()]);
   const bag = (game.memory['setup:bag'] as string[] | undefined) ?? [];
   const leftover = bagMinus(
     bag.filter((id) => !SEATLESS.has(id)),
@@ -55,8 +72,11 @@ export function SetupDock({ game }: { game: Game }) {
   const inPlay = game.seats.map((s) => s.character).filter((x): x is string => !!x);
   const chk = checkBag(game.script, game.seats.filter((s) => !s.isTraveller).length, [
     ...game.seats.filter((s) => !s.isTraveller).map((s) => s.character).filter((x): x is string => !!x),
-    ...game.fabled.filter((f) => SEATLESS.has(f)),
+    // Fabled take no seat but may change the bag (Sentinel: ±1 Outsider; Lil' Monsta).
+    ...game.fabled,
   ]);
+  // Before-the-game notes from the Fabled & Loric (Djinn, Sentinel, Bootlegger...).
+  const fabledNotes = standingHints(game).filter((h) => h.source && game.fabled.includes(h.source));
   const problems: string[] = [];
   if (unassigned.length) problems.push(`${unassigned.length} seat${unassigned.length === 1 ? ' has' : 's have'} no character`);
   else if (!chk.ok) problems.push(...chk.problems);
@@ -122,7 +142,7 @@ export function SetupDock({ game }: { game: Game }) {
           {[0, 1, 2].map((i) => {
             const b = game.bluffs[i];
             return (
-              <button key={i} className="bluff-slot" onClick={() => setBluffSlot(i)}>
+              <button key={i} className="bluff-slot" onClick={() => setBluffSlot(i)} aria-label={b ? lookup(b)?.name : `Choose bluff ${i + 1}`}>
                 {b ? <Token c={lookup(b)} size={54} /> : <Plus />}
               </button>
             );
@@ -175,6 +195,11 @@ export function SetupDock({ game }: { game: Game }) {
       </button>
 
       <div style={{ marginTop: 6 }}>
+        {fabledNotes.map((h, i) => (
+          <div key={i} style={{ marginBottom: 6 }}>
+            <HintView hint={h} lookup={lookup} />
+          </div>
+        ))}
         <JinxNotes ids={[...inPlay, ...game.fabled]} script={game.script} />
       </div>
 
@@ -192,7 +217,7 @@ export function SetupDock({ game }: { game: Game }) {
         game={game}
         ids={game.script.characters.filter((id) => {
           const t = lookup(id)?.team;
-          return (t === 'townsfolk' || t === 'outsider') && !inPlay.includes(id);
+          return (t === 'townsfolk' || t === 'outsider') && !taken.has(id);
         })}
         onPick={(id) =>
           commit(

@@ -135,12 +135,13 @@ export function Grimoire({
                 })}
                 <SeatLongPress
                   className={`grim-seat ${s.dead ? 'dead' : ''} ${d?.disabled ? 'disabled' : ''} ${d?.selected ? 'selected' : ''} ${d?.glow ? 'glow-' + d.glow : ''} ${d?.hand ? 'hand-' + d.hand : ''}`}
-                  style={{ left: p.x - token / 2, top: p.y - token / 2, width: token }}
+                  // The tap target is never narrower than 44px, even when 20 seats shrink the tokens.
+                  style={{ left: p.x - Math.max(token, 44) / 2, top: p.y - token / 2, width: Math.max(token, 44) }}
                   onTap={() => onSeat?.(s)}
                   onLong={() => onSeatLong?.(s)}
                   label={`${s.name}${c ? ', ' + c.name : ''}${s.dead ? ', dead' : ''}`}
                 >
-                  <div className="grim-token" style={{ width: token, height: token }}>
+                  <div className="grim-token" style={{ width: token, height: token }} aria-hidden>
                     <Token c={c} size={token} dim={s.dead} showName={token > 44} />
                     {s.dead && (
                       <div className="shroud">

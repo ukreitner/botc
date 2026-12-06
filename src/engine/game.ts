@@ -110,6 +110,36 @@ export function voteThresholdFor(g: Game, nomination: Nomination): number {
   return t;
 }
 
+/** Why today's nominations are not voted on (Riot day 3), or null for a normal day. */
+export function noVoteReason(g: Game): string | null {
+  if (g.phase.kind !== 'day') return null;
+  for (const h of rulesHolders(g)) {
+    if (!h.rules.noVote) continue;
+    try {
+      const r = h.rules.noVote(makeCtx(g, h.cid, h.seat));
+      if (r) return r;
+    } catch (e) {
+      console.error(`noVote error in ${h.cid}`, e);
+    }
+  }
+  return null;
+}
+
+/** Seats allowed another nomination after today's execution (Butcher). */
+export function nominatorsAfterExecution(g: Game): string[] {
+  if (g.phase.kind !== 'day') return [];
+  const out = new Set<string>();
+  for (const h of rulesHolders(g)) {
+    if (!h.rules.nominatesAfterExecution) continue;
+    try {
+      for (const id of h.rules.nominatesAfterExecution(makeCtx(g, h.cid, h.seat))) out.add(id);
+    } catch (e) {
+      console.error(`nominatesAfterExecution error in ${h.cid}`, e);
+    }
+  }
+  return [...out];
+}
+
 /** (character, seat) pairs in play with rules; seats first, then fabled. Gained abilities included. */
 export function rulesHolders(game: Game): { cid: string; seat: Seat | null; rules: NonNullable<ReturnType<typeof rulesFor>>; via?: string }[] {
   const out: { cid: string; seat: Seat | null; rules: NonNullable<ReturnType<typeof rulesFor>>; via?: string }[] = [];

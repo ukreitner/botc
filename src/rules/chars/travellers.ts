@@ -520,6 +520,18 @@ export const rules: AbilityRules[] = [
       if (ctx.game.executions.filter((e) => e.day === d).length > 1) return [];
       return [{ level: 'info', text: `${ctx.seat.name} (Butcher) may nominate again today.` }];
     },
+    nominatesAfterExecution: (ctx) => {
+      const d = today(ctx);
+      const me = ctx.seat;
+      if (!me || me.dead || ctx.h.mem(`exiled:${me.id}`) || isImpaired(ctx) || d === null) return [];
+      const execs = ctx.game.executions.filter((e) => e.day === d);
+      if (execs.length !== 1) return [];
+      // Only one extra nomination: not if the Butcher already nominated after the execution.
+      const noms = ctx.game.nominations;
+      const at = noms.findIndex((n) => n.id === execs[0].nominationId);
+      const after = at >= 0 ? noms.slice(at + 1) : noms.filter((n) => n.day === d);
+      return after.some((n) => n.day === d && !n.exile && n.nominator === me.id) ? [] : [me.id];
+    },
     tips: ['After the first execution of the day the Butcher may make a second nomination.'],
   },
   {

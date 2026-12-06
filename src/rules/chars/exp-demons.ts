@@ -657,6 +657,11 @@ export const rules: AbilityRules[] = [
       if (nominator?.character === 'riot') out.push(...nominateProtectedJinx(ctx, nominee, 'Riot'));
       return out;
     },
+    // Day 3: nominees die instead of being voted on.
+    noVote: (ctx) =>
+      todayNumber(ctx) === 3 && ctx.h.holders('riot').some((s) => !s.dead && !ctx.h.isDrunkOrPoisoned(s))
+        ? 'Riot: no votes today — every nominee dies, then nominates an alive player'
+        : undefined,
     check: (ctx) =>
       todayNumber(ctx) === 3 && ctx.h.holders('riot').some((s) => !s.dead)
         ? [{ level: 'rule', text: 'Day 3 riot: nominations continue until all Riot are dead (good wins) or 2 players are alive (evil wins).' }]

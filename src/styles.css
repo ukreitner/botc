@@ -825,14 +825,26 @@ textarea.input {
   color: var(--ok);
 }
 .stepper button span {
-  display: none;
+  /* Hidden on narrow screens, but still read out (the button's name). */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .stepper button.on span {
-  display: inline;
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
 }
 @media (min-width: 600px) {
   .stepper button span {
-    display: inline;
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
   }
 }
 .script-grid {
@@ -1933,4 +1945,21 @@ textarea.input {
 .hold-btn.holding .hold-fill {
   transform: scaleX(1);
   transition: transform 0.9s linear;
+}
+
+/* Settings → Large tokens & text: bigger names and copy for dim rooms. */
+.app.big {
+  font-size: 17px;
+}
+.app.big .small {
+  font-size: 15px;
+}
+.app.big .tiny {
+  font-size: 13px;
+}
+.app.big .hint {
+  font-size: 16px;
+}
+.app.big .grim-name {
+  font-size: 14px;
 }
