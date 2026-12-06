@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyEffects, effects, game, hints, ids, illegal, info, outcome, resolve, seat, stepFor, steps, toDay, toNight, dawn, startNight, type SeatSpec } from '../../test/util';
 import { execute, nominate, closeVote, recordShown, update } from '../../engine/game';
-import { dawnHints, deathHints, duskHints, executionHints, standingHints } from '../../engine/hints';
+import { dawnHints, dayActionOutcome, dayActionsFor, deathHints, duskHints, executionHints, standingHints } from '../../engine/hints';
 import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
 import type { Game } from '../../engine/types';
@@ -414,6 +414,18 @@ describe('Albatross', () => {
   });
 });
 
+describe('Harbourmaster (perceived)', () => {
+  it('a Drunk who thinks they are the Harbourmaster sees the action, but the harbour stays open', () => {
+    const g = toDay(game(SL, [['Ana', 'drunk', { perceived: 'harbourmaster' }], ['Ben', 'wrecker'], ['Dan', 'chef'], ['Eve', 'siren'], ['Fay', 'empath']]), 1);
+    const [entry] = dayActionsFor(g, seat(g, 'Ana'));
+    expect(entry.characterId).toBe('harbourmaster');
+    expect(entry.suppressed).toMatch(/Drunk/);
+    const o = dayActionOutcome(g, seat(g, 'Ana'), entry, { targets: [], characters: [] });
+    expect(o.effects.some((e) => e.type === 'reminder')).toBe(false);
+    expect(o.effects.some((e) => e.type === 'memory')).toBe(true);
+  });
+});
+
 describe('Smuggler', () => {
   it('replays exactly what the target was shown tonight, minus their character card', () => {
     let g = toNight(game(SL, [['Ana', 'empath'], ['Ben', 'smuggler'], ['Cat', 'siren'], ['Dan', 'chef'], ['Eve', 'virgin']]), 1);
@@ -425,6 +437,15 @@ describe('Smuggler', () => {
     expect(r.cards).toEqual([{ kind: 'number', number: 1 }]);
     expect(r.headline).toContain('1 finger');
     expect(info(g, stepFor(g, 'smuggler'), { targets: ids(g, 'Dan') })!.headline).toContain('learned nothing');
+  });
+
+  it('replays what a Siren-converted Outsider was shown (recorded via shownTo)', () => {
+    let g = toNight(game(SL, [['Ana', 'albatross'], ['Ben', 'smuggler'], ['Cat', 'siren'], ['Dan', 'chef'], ['Eve', 'virgin']]), 2);
+    const o = outcome(g, stepFor(g, 'siren'), { targets: ids(g, 'Ana') });
+    expect(o.shownTo.map((x) => x.card.kind)).toEqual(['thisCharacterSelectedYou', 'youAre', 'youAreEvil']);
+    g = resolve(g, stepFor(g, 'siren'), { targets: ids(g, 'Ana') });
+    const r = info(g, stepFor(g, 'smuggler'), { targets: ids(g, 'Ana') })!;
+    expect(r.cards?.map((c) => c.kind)).toEqual(['thisCharacterSelectedYou', 'youAreEvil']);
   });
 });
 
@@ -459,6 +480,13 @@ describe('Siren', () => {
     g = resolve(g, stepFor(g, 'siren'), { targets: ids(g, 'Cat') });
     g = toNight(dawn(g), 3);
     expect(effects(g, stepFor(g, 'siren'), { targets: ids(g, 'Cat') })).toContainEqual(expect.objectContaining({ type: 'setAlignment', alignment: 'evil' }));
+  });
+
+  it('no shownTo cards when the Siren kills instead of converting', () => {
+    let g = toNight(game(SL, seats), 2);
+    g = resolve(g, stepFor(g, 'siren'), { targets: ids(g, 'Ben') });
+    g = toNight(dawn(g), 3);
+    expect(outcome(g, stepFor(g, 'siren'), { targets: ids(g, 'Cat') }).shownTo).toEqual([]);
   });
 
   it('a converted Outsider registers evil to the Empath (via alignment)', () => {

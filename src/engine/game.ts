@@ -4,6 +4,7 @@ import { defaultAlignment, makeLookup } from './data';
 import type { Alignment, Card, DeathCause, Game, LogEntry, Nomination, Reminder, Script, Seat, StepChoice } from './types';
 import type { Effect } from '../rules/types';
 import { rulesFor } from '../rules/registry';
+import { makeCtx } from '../rules/ctx';
 
 export function uid(prefix = ''): string {
   return prefix + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
@@ -89,6 +90,80 @@ export function voteThreshold(g: Game): number {
   return Math.ceil(aliveCount(g) / 2);
 }
 
+/**
+ * Votes needed for this nomination, after character hooks (Voudon: 1).
+ * Exiles always use the plain threshold.
+ */
+export function voteThresholdFor(g: Game, nomination: Nomination): number {
+  let t = voteThreshold(g);
+  if (nomination.exile) return t;
+  for (const h of rulesHolders(g)) {
+    if (!h.rules.voteThreshold) continue;
+    try {
+      const r = h.rules.voteThreshold(makeCtx(g, h.cid, h.seat), nomination, t);
+      if (r !== undefined) t = r;
+    } catch (e) {
+      console.error(`voteThreshold error in ${h.cid}`, e);
+    }
+  }
+  return t;
+}
+
+/** (character, seat) pairs in play with rules; seats first, then fabled. Gained abilities included. */
+export function rulesHolders(game: Game): { cid: string; seat: Seat | null; rules: NonNullable<ReturnType<typeof rulesFor>>; via?: string }[] {
+  const out: { cid: string; seat: Seat | null; rules: NonNullable<ReturnType<typeof rulesFor>>; via?: string }[] = [];
+  const seen = new Set<string>();
+  const push = (cid: string, seat: Seat | null, via?: string) => {
+    const key = `${cid}|${seat?.id ?? ''}`;
+    if (seen.has(key)) return;
+    const rules = rulesFor(cid);
+    if (!rules) return;
+    seen.add(key);
+    out.push({ cid, seat, rules, via });
+  };
+  for (const seat of game.seats) {
+    if (seat.character) push(seat.character, seat);
+  }
+  for (const seat of game.seats) {
+    for (const x of gainedAbilities(game, seat)) push(x, seat, seat.character ?? undefined);
+    // "Is The Philosopher"-style markers: the seat's original character still
+    // runs its hooks after it changed token.
+    for (const r of seat.reminders) {
+      if (r.source === seat.character || !/^is the /i.test(r.label) || !makeLookup(game.script)(r.source)) continue;
+      // Only when that character isn't otherwise in play (not seated, not a fabled/global token).
+      if (game.fabled.includes(r.source) || game.seats.some((o) => o.character === r.source)) continue;
+      push(r.source, seat);
+    }
+  }
+  for (const f of game.fabled) push(f, null);
+  return out;
+}
+
+/** Abilities a seat holds besides its own character (actsAs hook). */
+export function gainedAbilities(game: Game, seat: Seat): string[] {
+  const out: string[] = [];
+  const r = rulesFor(seat.character);
+  if (seat.character && r?.actsAs) {
+    try {
+      out.push(...r.actsAs(makeCtx(game, seat.character, seat)));
+    } catch (e) {
+      console.error(`actsAs error in ${seat.character}`, e);
+    }
+  }
+  // grants from any in-play character (Boffin -> Demon)
+  const givers: [string, Seat | null][] = [...game.seats.filter((s) => s.character).map((s) => [s.character!, s] as [string, Seat]), ...game.fabled.map((f) => [f, null] as [string, null])];
+  for (const [cid, s] of givers) {
+    const g = rulesFor(cid)?.grants;
+    if (!g) continue;
+    try {
+      for (const x of g(makeCtx(game, cid, s))) if (x.seatId === seat.id) out.push(x.character);
+    } catch (e) {
+      console.error(`grants error in ${cid}`, e);
+    }
+  }
+  return [...new Set(out)].filter((x) => x && x !== seat.character);
+}
+
 // ---------------------------------------------------------------------------
 // Seat edits (all return new game)
 
@@ -107,8 +182,10 @@ export function setCharacter(d: Game, seatId: string, character: string | null, 
   s.character = character;
   const c = character ? lookup(character) : undefined;
   if (!keepAlignment) s.alignment = defaultAlignment(c?.team);
+  // A Traveller stays a Traveller when their character changes in play
+  // (Apprentice...); during setup the seat simply follows the token.
   if (c?.team === 'traveller') s.isTraveller = true;
-  else if (c) s.isTraveller = false;
+  else if (c && d.phase.kind === 'setup') s.isTraveller = false;
   if (s.perceived === character) s.perceived = null;
   if (d.phase.kind !== 'setup' && before !== character)
     log(d, `${s.name} ${before ? `(${lookup(before)?.name}) ` : ''}is now the ${c?.name ?? 'nothing'}`, 'character', [s.id]);
@@ -137,7 +214,8 @@ export function kill(d: Game, seatId: string, cause: DeathCause, by?: string): v
   d.deaths.push({ seatId, phase: ph, n, cause, by });
   if (d.night && ph === 'night' && !d.night.diedTonight.includes(seatId)) d.night.diedTonight.push(seatId);
   const lookup = makeLookup(d.script);
-  log(d, `${s.name} died${by ? ` (${lookup(by)?.name ?? by})` : cause === 'execution' ? ' (executed)' : ''}`, 'death', [seatId]);
+  const byName = by ? lookup(by)?.name ?? by : '';
+  log(d, cause === 'execution' ? `${s.name} was executed and died${byName ? ` (${byName})` : ''}` : `${s.name} died${byName ? ` (${byName})` : ''}`, 'death', [seatId]);
 }
 
 export function revive(d: Game, seatId: string): void {
@@ -220,6 +298,26 @@ export function applyEffect(d: Game, e: Effect): void {
     case 'log':
       log(d, e.text, 'info', e.seats);
       break;
+    case 'execute':
+      if (e.insteadOf) undoExecution(d, e.insteadOf);
+      doExecute(d, e.seatId, { dies: e.dies, nominationId: e.nominationId, by: e.by });
+      break;
+    case 'setVoteCount': {
+      const n = d.nominations.find((x) => x.id === e.nominationId);
+      if (!n) break;
+      if (e.count === null) delete n.voteCount;
+      else n.voteCount = e.count;
+      log(d, `${seatOf(d, n.nominee)?.name}: tally is now ${voteCount(n)}`, 'nomination', [n.nominee]);
+      break;
+    }
+    case 'swapSeats': {
+      const i = d.seats.findIndex((s) => s.id === e.a);
+      const j = d.seats.findIndex((s) => s.id === e.b);
+      if (i < 0 || j < 0 || i === j) break;
+      [d.seats[i], d.seats[j]] = [d.seats[j], d.seats[i]];
+      log(d, `${d.seats[j].name} and ${d.seats[i].name} swap seats`, 'info', [e.a, e.b]);
+      break;
+    }
     case 'addBluff': {
       const i = d.bluffs.findIndex((b) => !b);
       if (i >= 0) d.bluffs[i] = e.character;
@@ -295,7 +393,6 @@ export function voteCount(n: Nomination): number {
 export function onTheBlock(g: Game, day: number): { nomination: Nomination; votes: number } | null {
   const noms = g.nominations.filter((n) => n.day === day && n.closed && !n.exile);
   if (!noms.length) return null;
-  const threshold = voteThreshold(g);
   let best: Nomination | null = null;
   let bestVotes = -1;
   let tie = false;
@@ -307,7 +404,7 @@ export function onTheBlock(g: Game, day: number): { nomination: Nomination; vote
       tie = false;
     } else if (v === bestVotes) tie = true;
   }
-  if (!best || bestVotes < threshold || tie) return null;
+  if (!best || bestVotes < voteThresholdFor(g, best) || tie) return null;
   return { nomination: best, votes: bestVotes };
 }
 
@@ -327,15 +424,31 @@ export function closeVote(g: Game, nominationId: string, votes: string[], voteCo
   });
 }
 
-export function execute(g: Game, seatId: string, opts: { dies?: boolean; nominationId?: string } = {}): Game {
-  return update(g, (d) => {
-    const day = d.phase.kind === 'day' ? d.phase.n : 0;
-    const dies = opts.dies ?? true;
-    d.executions.push({ day, seatId, died: dies, nominationId: opts.nominationId });
-    const s = seatOf(d, seatId);
-    if (dies) kill(d, seatId, 'execution');
-    else log(d, `${s?.name} was executed but did not die`, 'execution', [seatId]);
-  });
+export function execute(g: Game, seatId: string, opts: { dies?: boolean; nominationId?: string; by?: string } = {}): Game {
+  return update(g, (d) => doExecute(d, seatId, opts));
+}
+
+/** Remove today's execution of a seat (and its execution death), reviving them. */
+function undoExecution(d: Game, seatId: string): void {
+  const day = d.phase.kind === 'day' ? d.phase.n : 0;
+  const i = d.executions.map((e) => e.day === day && e.seatId === seatId).lastIndexOf(true);
+  if (i < 0) return;
+  const [ex] = d.executions.splice(i, 1);
+  if (ex.died) {
+    const j = d.deaths.map((x) => x.seatId === seatId && x.cause === 'execution' && x.n === day).lastIndexOf(true);
+    if (j >= 0) d.deaths.splice(j, 1);
+    revive(d, seatId);
+  }
+}
+
+function doExecute(d: Game, seatId: string, opts: { dies?: boolean; nominationId?: string; by?: string }): void {
+  const day = d.phase.kind === 'day' ? d.phase.n : 0;
+  const dies = opts.dies ?? true;
+  const s = seatOf(d, seatId);
+  if (!s) return;
+  d.executions.push({ day, seatId, died: dies && !s.dead, nominationId: opts.nominationId });
+  if (dies && !s.dead) kill(d, seatId, 'execution', opts.by);
+  else log(d, `${s.name} was executed${s.dead ? ' (already dead)' : ' but did not die'}`, 'execution', [seatId]);
 }
 
 // ---------------------------------------------------------------------------

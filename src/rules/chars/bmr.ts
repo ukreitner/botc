@@ -9,6 +9,7 @@ import {
   caveats,
   choosePlayers,
   deadOnly,
+  exorcisedKey,
   isImpaired,
   moveReminder,
   notSelf,
@@ -47,8 +48,7 @@ function diedOnDay(ctx: RuleCtx, day: number): Seat[] {
     .filter((s): s is Seat => !!s);
 }
 
-/** Memory key set by the Exorcist when a (sober) Exorcist chose the Demon tonight. Value: demon seat id. */
-export const exorcisedKey = (n: number) => `exorcist:night${n}`;
+/** Was this Demon chosen by a sober Exorcist tonight? (The engine skips its step; proposeDeath blocks its kills.) */
 function exorcised(ctx: RuleCtx): boolean {
   return !!ctx.seat && ctx.h.mem<string>(exorcisedKey(ctx.n)) === ctx.seat.id;
 }
@@ -66,22 +66,13 @@ function fakedZombuul(ctx: RuleCtx, s: Seat): boolean {
   return s.character === 'zombuul' && s.dead && !!ctx.h.mem(`zombuul:faked:${s.id}`) && !ctx.h.mem(`zombuul:dead:${s.id}`);
 }
 
-/**
- * proposeDeath, plus: a Zombuul that is only registering as dead really dies
- * from a second kill (proposeDeath would say "already dead").
- */
-function killProposal(ctx: RuleCtx, victim: Seat | undefined, kind: 'demon' | 'night'): { effects: Effect[]; hints: Hint[] } {
-  if (victim && fakedZombuul(ctx, victim)) {
-    const hints = protections(ctx, victim, kind, ctx.characterId);
-    const eff: Effect[] = [
-      { type: 'memory', key: `zombuul:dead:${victim.id}`, value: true },
-      { type: 'removeReminder', seatId: victim.id, source: 'zombuul', label: 'Dead' },
-      { type: 'log', text: `${victim.name} (Zombuul) truly dies`, seats: [victim.id] },
-    ];
-    if (hints.length) return { effects: [], hints: [...hints, { level: 'rule', text: `If ${victim.name} (Zombuul) should die anyway, they truly die.`, effects: eff, action: `${victim.name} truly dies` }] };
-    return { effects: eff, hints: [{ level: 'rule', source: 'zombuul', text: `${victim.name} is the Zombuul, only registering as dead — this kills them for real.` }] };
-  }
-  return proposeDeath(ctx, victim, kind);
+/** Effects of a faked-dead Zombuul truly dying. */
+function zombuulTrueDeath(s: Seat): Effect[] {
+  return [
+    { type: 'memory', key: `zombuul:dead:${s.id}`, value: true },
+    { type: 'removeReminder', seatId: s.id, source: 'zombuul', label: 'Dead' },
+    { type: 'log', text: `${s.name} (Zombuul) truly dies`, seats: [s.id] },
+  ];
 }
 
 /** Multiple kills in order (Po, Shabaloth). */
@@ -89,7 +80,7 @@ function killAll(ctx: RuleCtx, victims: (Seat | undefined)[], kind: 'demon' | 'n
   const effects: Effect[] = [];
   const hints: Hint[] = [];
   for (const v of victims) {
-    const r = killProposal(ctx, v, kind);
+    const r = proposeDeath(ctx, v, kind);
     effects.push(...r.effects);
     hints.push(...r.hints);
   }
@@ -343,30 +334,33 @@ function pukkaPrevious(ctx: RuleCtx): Seat[] {
 }
 
 const pukkaOther: NightAction = {
+  // Exorcised: the Pukka doesn't wake, but last night's poisoned player still dies.
+  actsWhenExorcised: true,
   choose: { ...choosePlayers(1, 'Who does the Pukka poison?'), minPlayers: 0 },
   resolve: (ctx, c) => {
     if (isImpaired(ctx)) return [];
     const prev = pukkaPrevious(ctx);
     const out: Effect[] = prev.map((s) => ({ type: 'removeReminder', seatId: s.id, source: 'pukka', label: 'Poisoned' }) as Effect);
     if (!exorcised(ctx)) out.push(...remindOnTargets(ctx, c, 'Poisoned'));
-    for (const p of prev) out.push(...killProposal(ctx, p, 'demon').effects);
+    for (const p of prev) out.push(...proposeDeath(ctx, p, 'demon', 'demon', { ignoreExorcist: true }).effects);
     return out;
   },
   hints: (ctx, c) => {
     const out: Hint[] = [];
-    if (exorcised(ctx)) out.push({ level: 'rule', source: 'exorcist', text: `Exorcised: the Pukka doesn't wake or poison anyone tonight — but the previously poisoned player still dies.` });
+    if (exorcised(ctx))
+      out.push({ level: 'rule', source: 'exorcist', text: "Exorcised: don't wake the Pukka and poison no one new — but last night's poisoned player still dies." });
     if (isImpaired(ctx)) {
       out.push(impairedHint(ctx, 'no new poisoning and the previously poisoned player does not die tonight.'));
       return [...out, ...demonNotes(ctx)];
     }
     const prev = pukkaPrevious(ctx);
     for (const p of prev) {
-      const r = killProposal(ctx, p, 'demon');
+      const r = proposeDeath(ctx, p, 'demon', 'demon', { ignoreExorcist: true });
       out.push(...r.hints);
       out.push({ level: 'info', text: `${p.name} (poisoned last night) dies and becomes healthy. Resolve their death abilities as poisoned.` });
     }
     const t = target(ctx, c);
-    if (t && prev.some((p) => p.id === t.id)) out.push({ level: 'info', text: `${t.name} is chosen again: they die tonight (still poisoned when they die).` });
+    if (t && !exorcised(ctx) && prev.some((p) => p.id === t.id)) out.push({ level: 'info', text: `${t.name} is chosen again: they die tonight (still poisoned when they die).` });
     return [...out, ...demonNotes(ctx)];
   },
 };
@@ -377,7 +371,6 @@ function poCharged(ctx: RuleCtx): boolean {
 }
 
 const poOther: NightAction = {
-  wake: (ctx) => (exorcised(ctx) ? 'Exorcised — does not act tonight' : true),
   choose: {
     players: 3,
     minPlayers: 0,
@@ -448,16 +441,15 @@ const zombuulOther: NightAction = {
   wake: (ctx) => {
     const s = me(ctx);
     if (s.dead && (!ctx.h.mem(`zombuul:faked:${s.id}`) || ctx.h.mem(`zombuul:dead:${s.id}`))) return 'Dead';
-    if (exorcised(ctx)) return 'Exorcised — does not act tonight';
     const died = diedOnDay(ctx, ctx.n - 1);
     return died.length ? `${names(died)} died today` : true;
   },
   choose: choosePlayers(1, 'Who does the Zombuul kill?'),
-  resolve: (ctx, c) => (isImpaired(ctx) ? [] : killProposal(ctx, target(ctx, c), 'demon').effects),
+  resolve: (ctx, c) => (isImpaired(ctx) ? [] : proposeDeath(ctx, target(ctx, c), 'demon').effects),
   hints: (ctx, c) => {
     const out: Hint[] = [];
     if (fakedZombuul(ctx, me(ctx))) out.push({ level: 'info', text: `${me(ctx).name} is registering as dead but still acts.` });
-    if (c.targets.length) out.push(...(isImpaired(ctx) ? [impairedHint(ctx, 'no one dies.')] : killProposal(ctx, target(ctx, c), 'demon').hints));
+    if (c.targets.length) out.push(...(isImpaired(ctx) ? [impairedHint(ctx, 'no one dies.')] : proposeDeath(ctx, target(ctx, c), 'demon').hints));
     return [...out, ...demonNotes(ctx)];
   },
 };
@@ -602,12 +594,15 @@ export const rules: AbilityRules[] = [
     id: 'fool',
     protects: (ctx, t) => {
       const s = ctx.seat;
-      if (!s || t.id !== s.id || s.dead || ctx.h.isDrunkOrPoisoned(s)) return null;
-      return `${s.name} is the Fool: their first death doesn't happen. Mark the Fool "No Ability".`;
+      if (!s || t.id !== s.id || s.dead || isImpaired(ctx) || ctx.h.hasReminder(s, 'fool', 'No Ability')) return null;
+      return {
+        reason: `${s.name} is the Fool: their first death doesn't happen. Mark the Fool "No Ability".`,
+        effects: [{ type: 'reminder', seatId: s.id, source: 'fool', label: 'No Ability' }],
+      };
     },
     onExecute: (ctx, id) => {
       const s = ctx.seat;
-      if (!s || id !== s.id || ctx.h.isDrunkOrPoisoned(s)) return [];
+      if (!s || id !== s.id || isImpaired(ctx) || ctx.h.hasReminder(s, 'fool', 'No Ability')) return [];
       return [{ level: 'rule', text: `${s.name} is the Fool: executed but does not die (first death).`, effects: [{ type: 'reminder', seatId: s.id, source: 'fool', label: 'No Ability' }], action: 'Mark No Ability' }];
     },
     tips: ['Announce the death attempt as normal but the Fool stays alive; then mark No Ability.'],
@@ -619,7 +614,7 @@ export const rules: AbilityRules[] = [
       resolve: (ctx, c) => {
         const t = target(ctx, c);
         if (!t || !c.characters[0] || isImpaired(ctx) || t.character === c.characters[0]) return [];
-        return killProposal(ctx, me(ctx), 'night').effects;
+        return proposeDeath(ctx, me(ctx), 'night').effects;
       },
       hints: (ctx, c) => {
         const t = target(ctx, c);
@@ -629,7 +624,7 @@ export const rules: AbilityRules[] = [
         if (t.character === g) return [{ level: 'info', text: `Correct: ${t.name} is the ${ctx.h.charName(g)} — nothing happens.` }, ...out];
         out.unshift({ level: 'info', text: `Wrong: ${t.name} is the ${ctx.h.charName(t.character)}${t.perceived === g ? ` (thinks ${ctx.h.charName(g)})` : ''}.` });
         if (isImpaired(ctx)) out.push(impairedHint(ctx, "the Gambler doesn't die."));
-        else out.push(...killProposal(ctx, me(ctx), 'night').hints);
+        else out.push(...proposeDeath(ctx, me(ctx), 'night').hints);
         return out;
       },
     },
@@ -658,11 +653,11 @@ export const rules: AbilityRules[] = [
         return rec.true ? true : 'The statement was false';
       },
       choose: choosePlayers(1, 'Who dies? (the Gossip spoke the truth)'),
-      resolve: (ctx, c) => (isImpaired(ctx) ? [] : killProposal(ctx, target(ctx, c), 'night').effects),
+      resolve: (ctx, c) => (isImpaired(ctx) ? [] : proposeDeath(ctx, target(ctx, c), 'night').effects),
       hints: (ctx, c) => {
         const out: Hint[] = [{ level: 'info', text: "The Gossip doesn't wake — you choose who dies (prefer someone who can die)." }];
         if (isImpaired(ctx)) out.push(impairedHint(ctx, 'no one dies.'));
-        else if (c.targets.length) out.push(...killProposal(ctx, target(ctx, c), 'night').hints);
+        else if (c.targets.length) out.push(...proposeDeath(ctx, target(ctx, c), 'night').hints);
         return out;
       },
     },
@@ -690,12 +685,12 @@ export const rules: AbilityRules[] = [
     },
     otherNight: {
       wake: (ctx) => (grandchildKilledByDemon(ctx) ? true : 'Grandchild not killed by the Demon tonight'),
-      resolve: (ctx) => (isImpaired(ctx) ? [] : killProposal(ctx, me(ctx), 'night').effects),
+      resolve: (ctx) => (isImpaired(ctx) ? [] : proposeDeath(ctx, me(ctx), 'night').effects),
       hints: (ctx) => {
         const gc = grandchildKilledByDemon(ctx);
         if (!gc) return [];
         if (isImpaired(ctx)) return [impairedHint(ctx, "the Grandmother doesn't die.")];
-        return [{ level: 'info', text: `The Demon killed ${gc.name} (grandchild): ${me(ctx).name} dies too.` }, ...killProposal(ctx, me(ctx), 'night').hints];
+        return [{ level: 'info', text: `The Demon killed ${gc.name} (grandchild): ${me(ctx).name} dies too.` }, ...proposeDeath(ctx, me(ctx), 'night').hints];
       },
     },
   },
@@ -909,13 +904,13 @@ export const rules: AbilityRules[] = [
         const rec = ctx.h.mem<{ target: string }>(`moonchild:choice:${me(ctx).id}`);
         const t = rec ? ctx.h.seatById(rec.target) : undefined;
         if (!t || isImpaired(ctx) || !ctx.h.isGood(t)) return [];
-        return killProposal(ctx, t, 'night').effects;
+        return proposeDeath(ctx, t, 'night').effects;
       },
       hints: (ctx) => {
         const rec = ctx.h.mem<{ target: string }>(`moonchild:choice:${me(ctx).id}`);
         const t = rec ? ctx.h.seatById(rec.target) : undefined;
         if (!t || !ctx.h.isGood(t)) return [];
-        return isImpaired(ctx) ? [impairedHint(ctx, 'no one dies.')] : killProposal(ctx, t, 'night').hints;
+        return isImpaired(ctx) ? [impairedHint(ctx, 'no one dies.')] : proposeDeath(ctx, t, 'night').hints;
       },
     },
   },
@@ -923,8 +918,8 @@ export const rules: AbilityRules[] = [
     id: 'tinker',
     otherNight: {
       choose: { yesNo: { prompt: 'Does the Tinker die tonight?', yes: 'Dies', no: 'Lives' } },
-      resolve: (ctx, c) => (c.yes && !isImpaired(ctx) ? killProposal(ctx, me(ctx), 'night').effects : []),
-      hints: (ctx, c) => (c.yes ? (isImpaired(ctx) ? [impairedHint(ctx, "the Tinker can't die from their ability.")] : killProposal(ctx, me(ctx), 'night').hints) : []),
+      resolve: (ctx, c) => (c.yes && !isImpaired(ctx) ? proposeDeath(ctx, me(ctx), 'night').effects : []),
+      hints: (ctx, c) => (c.yes ? (isImpaired(ctx) ? [impairedHint(ctx, "the Tinker can't die from their ability.")] : proposeDeath(ctx, me(ctx), 'night').hints) : []),
     },
     day: [
       {
@@ -947,7 +942,7 @@ export const rules: AbilityRules[] = [
         if (!t) return [];
         const out = useOnce(ctx, 'assassin');
         if (isImpaired(ctx)) return out;
-        if (fakedZombuul(ctx, t)) out.push({ type: 'memory', key: `zombuul:dead:${t.id}`, value: true }, { type: 'removeReminder', seatId: t.id, source: 'zombuul', label: 'Dead' });
+        if (fakedZombuul(ctx, t)) out.push(...zombuulTrueDeath(t));
         else if (!t.dead) out.push({ type: 'kill', seatId: t.id, cause: 'night', by: 'assassin', deferred: true });
         return out;
       },
@@ -1000,8 +995,8 @@ export const rules: AbilityRules[] = [
     otherNight: {
       wake: (ctx) => (diedOnDay(ctx, ctx.n - 1).some((s) => ctx.h.team(s) === 'outsider') ? true : 'No Outsider died today'),
       choose: choosePlayers(1, 'Who does the Godfather kill?'),
-      resolve: (ctx, c) => [{ type: 'removeReminder', source: 'godfather', label: 'Died Today' }, ...(isImpaired(ctx) ? [] : killProposal(ctx, target(ctx, c), 'night').effects)],
-      hints: (ctx, c) => (c.targets.length ? (isImpaired(ctx) ? [impairedHint(ctx, 'no one dies.')] : killProposal(ctx, target(ctx, c), 'night').hints) : []),
+      resolve: (ctx, c) => [{ type: 'removeReminder', source: 'godfather', label: 'Died Today' }, ...(isImpaired(ctx) ? [] : proposeDeath(ctx, target(ctx, c), 'night').effects)],
+      hints: (ctx, c) => (c.targets.length ? (isImpaired(ctx) ? [impairedHint(ctx, 'no one dies.')] : proposeDeath(ctx, target(ctx, c), 'night').hints) : []),
     },
     onDeath: (ctx, id) => {
       const d = ctx.h.seatById(id);
@@ -1033,6 +1028,24 @@ export const rules: AbilityRules[] = [
         },
       ];
     },
+    modifyWin: (ctx, win) => {
+      if (win.kind !== 'demonDead') return undefined;
+      // Extra day already running: the Mastermind's own check decides the winner.
+      if (ctx.h.mem<number>('mastermind:extraDay') !== undefined) return null;
+      const s = ctx.seat;
+      if (!sober(ctx, s)) return undefined;
+      const last = [...ctx.game.deaths].reverse().find((d) => {
+        const x = ctx.h.seatById(d.seatId);
+        return !!x && ctx.h.team(x) === 'demon';
+      });
+      if (last?.cause !== 'execution') return undefined;
+      return {
+        level: 'rule',
+        text: `The Demon was executed, but the Mastermind (${s!.name}) is alive: play 1 more day. If anyone is executed then, their team loses; if no one is, good wins.`,
+        effects: [{ type: 'memory', key: 'mastermind:extraDay', value: ctx.game.phase.kind === 'day' ? ctx.n + 1 : ctx.n }],
+        action: 'Play 1 more day',
+      };
+    },
     check: (ctx) => {
       const extra = ctx.h.mem<number>('mastermind:extraDay');
       if (extra === undefined) return [];
@@ -1063,6 +1076,9 @@ export const rules: AbilityRules[] = [
     id: 'zombuul',
     worksWhenDead: true,
     otherNight: zombuulOther,
+    fakeDeath: (ctx) => (ctx.seat && fakedZombuul(ctx, ctx.seat) ? zombuulTrueDeath(ctx.seat) : null),
+    // Registering as dead is not dead: no "the Demon is dead" win.
+    modifyWin: (ctx, win) => (win.kind === 'demonDead' && ctx.seat && fakedZombuul(ctx, ctx.seat) ? null : undefined),
     onDeath: (ctx, id) => {
       const s = ctx.seat;
       if (!s || id !== s.id || ctx.h.mem(`zombuul:faked:${s.id}`)) return [];
@@ -1084,7 +1100,7 @@ export const rules: AbilityRules[] = [
     onExecute: (ctx, id) => {
       const s = ctx.seat;
       if (!s || id !== s.id || !fakedZombuul(ctx, s)) return [];
-      return [{ level: 'rule', text: `${s.name} (Zombuul, registering dead) is executed: they truly die.`, effects: [{ type: 'memory', key: `zombuul:dead:${s.id}`, value: true }, { type: 'removeReminder', seatId: s.id, source: 'zombuul', label: 'Dead' }], action: 'Zombuul truly dies' }];
+      return [{ level: 'rule', text: `${s.name} (Zombuul, registering dead) is executed: they truly die.`, effects: zombuulTrueDeath(s), action: 'Zombuul truly dies' }];
     },
     check: (ctx) => {
       const s = ctx.seat;

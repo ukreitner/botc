@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyEffects, dawn, effects, game, hints, ids, illegal, info, outcome, resolve, seat, stepFor, steps, toDay, toNight, startNight } from '../../test/util';
 import { closeVote, execute, kill, nominate, update } from '../../engine/game';
-import { dawnHints, deathHints, duskHints, executionHints, nominationHints, standingHints } from '../../engine/hints';
+import { dawnHints, dayActionsFor, deathHints, duskHints, executionHints, nominationHints, standingHints } from '../../engine/hints';
 import { adjustedDistribution } from '../../engine/setup';
 import { OFFICIAL } from '../../engine/data';
 import { makeCtx } from '../ctx';
@@ -155,14 +155,27 @@ describe('Seamstress', () => {
 });
 
 describe('Philosopher', () => {
-  it('becomes a not-in-play character', () => {
+  it('gains a not-in-play ability but stays the Philosopher', () => {
     let g = toNight(game('sv', [['A', 'vortox'], ['B', 'philosopher'], ['C', 'witch'], ['D', 'oracle'], ['E', 'sage']]), 1);
     g = resolve(g, stepFor(g, 'philosopher'), { characters: ['dreamer'] });
-    expect(seat(g, 'B').character).toBe('dreamer');
+    expect(seat(g, 'B').character).toBe('philosopher');
     expect(seat(g, 'B').alignment).toBe('good');
-    expect(labels(g, 'B')).toContain('Is The Philosopher');
-    // They now wake as the Dreamer tonight.
-    expect(stepFor(g, 'dreamer', 'B')).toBeTruthy();
+    // They now wake as the Dreamer tonight, via the Philosopher.
+    const st = stepFor(g, 'dreamer', 'B');
+    expect(st.via).toBe('philosopher');
+    expect(st.wakes).toBe(true);
+    // ...and every later night.
+    g = toNight(g, 2);
+    expect(stepFor(g, 'dreamer', 'B').wakes).toBe(true);
+    expect(stepFor(g, 'philosopher').wakes).toBe('Already used');
+  });
+
+  it('a gained day ability is offered to the Philosopher', () => {
+    let g = toNight(game('sv', [['A', 'vortox'], ['B', 'philosopher'], ['C', 'witch'], ['D', 'oracle'], ['E', 'sage']]), 1);
+    g = resolve(g, stepFor(g, 'philosopher'), { characters: ['juggler'] });
+    g = toDay(g, 1);
+    const acts = dayActionsFor(g, seat(g, 'B'));
+    expect(acts.map((a) => [a.characterId, a.via])).toEqual([['juggler', 'philosopher']]);
   });
 
   it('choosing an in-play character makes its holder drunk', () => {
@@ -170,9 +183,15 @@ describe('Philosopher', () => {
     const st = stepFor(g, 'philosopher');
     expect(texts(hints(g, st, { characters: ['oracle'] }))).toMatch(/D .*is drunk/);
     g = resolve(g, st, { characters: ['oracle'] });
-    expect(seat(g, 'B').character).toBe('oracle');
+    expect(seat(g, 'B').character).toBe('philosopher');
     expect(labels(g, 'D')).toEqual(['Drunk']);
     expect(info(g, stepFor(g, 'oracle', 'D'))?.caveats?.length).toBeGreaterThan(0);
+    expect(stepFor(g, 'oracle', 'B').via).toBe('philosopher');
+    // The Philosopher dies: the real Oracle is offered sobriety.
+    g = killNow(g, 'B', 'demon');
+    const h = deathHints(g, seat(g, 'B').id, 'demon').find((x) => /sober again/.test(x.text))!;
+    g = applyEffects(g, h.effects!);
+    expect(labels(g, 'D')).toEqual([]);
   });
 
   it('a poisoned Philosopher spends the ability and gains nothing', () => {
@@ -307,6 +326,8 @@ describe('Vortox', () => {
     let m = toDay(game('sv', [['A', 'vortox'], ['B', 'mutant'], ['C', 'witch'], ['D', 'savant'], ['E', 'sage']]), 1);
     m = day(m, 'mutant', 'B', 'mutant:execute').apply();
     expect(seat(m, 'B').dead).toBe(true);
+    expect(m.executions).toMatchObject([{ day: 1, seatId: seat(m, 'B').id, died: true }]);
+    expect(m.deaths.at(-1)).toMatchObject({ cause: 'execution', by: 'mutant' });
     expect(duskHints(startNight(m)).some((x) => x.level === 'win')).toBe(false);
   });
 });

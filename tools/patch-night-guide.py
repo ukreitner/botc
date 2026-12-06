@@ -38,8 +38,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-DATA_DIR = os.path.join(ROOT, "engine", "src", "main", "resources", "botc", "data")
-GUIDE = os.path.join(DATA_DIR, "night_guide.json")
+DATA_DIR = os.path.join(ROOT, "src", "data")
+GUIDE = os.path.join(DATA_DIR, "guide.json")
 
 CHANNELS = ("first", "other", "setup", "day", "reference")
 
@@ -2558,7 +2558,7 @@ def apply(guide, problems):
 
 def validate(guide, problems):
     chars = json.load(open(os.path.join(DATA_DIR, "characters.json"), encoding="utf-8"))
-    nj = json.load(open(os.path.join(DATA_DIR, "night_and_jinxes.json"), encoding="utf-8"))
+    nj = json.load(open(os.path.join(DATA_DIR, "night.json"), encoding="utf-8"))
     ids = [c["id"] for c in chars]
     first, other = set(nj["firstNight"]), set(nj["otherNight"])
     markers = set(MARKERS)

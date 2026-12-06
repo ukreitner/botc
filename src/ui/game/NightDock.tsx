@@ -10,6 +10,7 @@ import { applyEffects, markStep, recordShown, startDay, update } from '../../eng
 import { dawnHints, duskHints, holders } from '../../engine/hints';
 import { makeCtx } from '../../rules/ctx';
 import type { Hint } from '../../rules/types';
+import { maxPlayers } from '../../rules/common';
 import { commit, useApp } from '../../store';
 import { useGameUI } from '../gameUi';
 import { CharArt, HintView, Token, toast } from '../kit';
@@ -352,14 +353,14 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
   const seat = step.seatId ? game.seats.find((s) => s.id === step.seatId) : undefined;
   const actual = seat?.character ? lookup(seat.character) : undefined;
   const ch = step.action?.choose;
-  const maxP = ch?.players ?? 0;
-  const minP = ch?.minPlayers ?? maxP;
+  const ctx = useMemo(() => makeCtx(game, step.characterId!, seat ?? null), [game, step.characterId, seat]);
+  const maxP = maxPlayers(ctx, ch);
+  const minP = Math.min(ch?.minPlayers ?? maxP, maxP);
   const maxC = ch?.characters ?? 0;
   const previous = game.night?.choices[step.id];
   const [choice, setChoice] = useState<StepChoice>(previous ?? emptyChoice());
   const [builder, setBuilder] = useState(false);
   const [reveal, setReveal] = useState(showSolutions);
-  const ctx = useMemo(() => makeCtx(game, step.characterId!, seat ?? null), [game, step.characterId, seat]);
 
   // Put the circle into pick mode for this step.
   useEffect(() => {
@@ -405,7 +406,7 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
   const confirm = () => {
     const shown = (game.shown ?? []).some((s) => s.stepId === step.id && s.night === game.night?.n);
     const autoCard = !shown && outcome.info?.cards?.[0] && seat ? [{ seatId: seat.id, card: outcome.info.cards[0] }] : [];
-    commit(confirmStep(game, step, choice, outcome.effects, autoCard));
+    commit(confirmStep(game, step, choice, outcome.effects, [...autoCard, ...(outcome.shownTo ?? [])]));
     useGameUI.setState({ pick: null });
     buzz(12);
     onAdvance();
@@ -424,6 +425,7 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
           <div className="small">
             {seat ? <b>{seat.name}</b> : <span className="muted">Fabled</span>}
             {step.perceivedOnly && actual && <span className="tag warn">really the {actual.name}</span>}
+            {step.via && <span className="tag gold">{lookup(step.via)?.name} with this ability</span>}
             {seat?.dead && <span className="tag">dead</span>}
           </div>
         </div>
@@ -461,6 +463,14 @@ function CharacterStep({ game, step, isDone, onAdvance }: { game: Game; step: Ni
               {ch.yesNo.no ?? 'No'}
             </button>
           </div>
+        </div>
+      )}
+      {ch?.text && (
+        <div style={{ margin: '8px 0' }}>
+          <div className="small muted" style={{ marginBottom: 4 }}>
+            {ch.text.prompt}
+          </div>
+          <input className="input" value={choice.note ?? ''} placeholder={ch.text.placeholder} onChange={(e) => setChoice({ ...choice, note: e.target.value })} />
         </div>
       )}
       {maxC > 0 && (

@@ -44,11 +44,10 @@ function diedRecently(ctx: RuleCtx, seat: Seat): boolean {
   );
 }
 
-/** Was anybody executed on `day`? Counts Mutant/Cerenovus executions recorded by this file. */
+/** Was anybody executed on `day`? (Mutant/Cerenovus executions are recorded via the execute effect.) */
 export function executedOnDay(ctx: RuleCtx, day: number): boolean {
   if (ctx.game.executions.some((e) => e.day === day)) return true;
-  if (ctx.game.deaths.some((d) => d.cause === 'execution' && d.phase === 'day' && d.n === day)) return true;
-  return !!ctx.h.mem(`sv:executed:day${day}`);
+  return ctx.game.deaths.some((d) => d.cause === 'execution' && d.phase === 'day' && d.n === day);
 }
 
 /** Seats in ring distance (shorter direction). */
@@ -108,11 +107,9 @@ function dayOnly(ctx: RuleCtx): true | string {
 
 /** Execute a player outside the normal vote (Mutant / Cerenovus madness). */
 function madnessExecution(ctx: RuleCtx, seatId: string, by: string): Effect[] {
-  const day = currentOrLastDay(ctx);
   return [
-    { type: 'kill', seatId, cause: 'execution', by },
-    { type: 'memory', key: `sv:executed:day${day}`, value: seatId },
     { type: 'log', text: `${ctx.h.name(seatId)} is executed for breaking madness`, seats: [seatId] },
+    { type: 'execute', seatId, by },
   ];
 }
 
@@ -255,6 +252,12 @@ function onceUsed(ctx: RuleCtx): true | string {
 // ---------------------------------------------------------------------------
 // Philosopher
 
+const philosopherKey = (seatId: string) => `philosopher:ability:${seatId}`;
+/** The good character whose ability the Philosopher (seat) has gained, if any. */
+export function philosopherAbility(ctx: RuleCtx, seat: Seat): string | undefined {
+  return ctx.h.mem<string>(philosopherKey(seat.id));
+}
+
 function philosopherAction(): NightAction {
   return {
     wake: onceUsed,
@@ -273,8 +276,8 @@ function philosopherAction(): NightAction {
       const holders = ctx.h.holders(x).filter((s) => s.id !== self.id);
       return [
         used,
-        { type: 'setCharacter', seatId: self.id, character: x, keepAlignment: true },
-        { type: 'reminder', seatId: self.id, source: 'philosopher', label: 'Is The Philosopher' },
+        { type: 'memory', key: philosopherKey(self.id), value: x },
+        { type: 'log', text: `${self.name} (Philosopher) gains the ${ctx.h.charName(x)} ability`, seats: [self.id] },
         ...holders.map((s): Effect => ({ type: 'reminder', seatId: s.id, source: 'philosopher', label: 'Drunk' })),
         ...jugglerStart(ctx, self.id, x),
       ];
@@ -288,7 +291,7 @@ function philosopherAction(): NightAction {
       else {
         const holders = ctx.h.holders(x).filter((s) => s.id !== me(ctx).id);
         if (holders.length)
-          out.push({ level: 'rule', text: `${holders.map((s) => s.name).join(' & ')} (the real ${ctx.h.charName(x)}) is drunk while the Philosopher is sober & alive.` });
+          out.push({ level: 'rule', text: `${holders.map((s) => s.name).join(' & ')} (the real ${ctx.h.charName(x)}) is drunk while the Philosopher has the ability.` });
         if (ctx.char(x)?.[ctx.isFirstNight ? 'firstNight' : 'otherNight'])
           out.push({ level: 'info', text: `Wake ${me(ctx).name} again at the ${ctx.h.charName(x)}'s place tonight.` });
       }
@@ -641,7 +644,33 @@ export const rules: AbilityRules[] = [
     id: 'philosopher',
     firstNight: philosopherAction(),
     otherNight: philosopherAction(),
+    // The Philosopher stays the Philosopher (registers as such) and also has the chosen ability.
+    actsAs: (ctx) => {
+      const x = ctx.seat ? philosopherAbility(ctx, ctx.seat) : undefined;
+      return x ? [x] : [];
+    },
+    onDeath: (ctx, deadId) => {
+      if (!ctx.seat || deadId !== ctx.seat.id) return [];
+      const drunk = ctx.h.withReminder('philosopher', 'Drunk');
+      if (!drunk.length) return [];
+      return [
+        {
+          level: 'rule',
+          text: `The Philosopher died: ${drunk.map((s) => s.name).join(', ')} is sober again.`,
+          effects: [{ type: 'removeReminder', source: 'philosopher', label: 'Drunk' }],
+          action: 'Remove Drunk',
+        },
+      ];
+    },
+    check: (ctx) => {
+      if (!ctx.seat || ctx.seat.dead || !isImpaired(ctx)) return [];
+      const drunk = ctx.h.withReminder('philosopher', 'Drunk');
+      return drunk.length
+        ? [{ level: 'info', text: `${ctx.seat.name} (Philosopher) is drunk or poisoned: ${drunk.map((s) => s.name).join(', ')} is sober while it lasts.` }]
+        : [];
+    },
     tips: [
+      'The Philosopher keeps their token and gains the ability: they still register as the Philosopher.',
       'If the chosen character is in play, that player is drunk while the Philosopher is sober & alive — remove the Drunk reminder if the Philosopher dies.',
       'Drunk/poisoned when choosing: the ability is spent and nothing is gained.',
     ],

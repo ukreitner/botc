@@ -1,8 +1,7 @@
 // Experimental (Carousel) Townsfolk.
 import type { Card, Seat, StepChoice, Team } from '../../engine/types';
 import type { AbilityRules, ChooseSpec, Effect, Hint, InfoResult, NightAction, RuleCtx, SetupTask } from '../types';
-import { aliveOnly, allOf, caveats, choosePlayers, isImpaired, moveReminder, notSelf, proposeDeath, target, yesNoInfo } from '../common';
-import { rulesFor } from '../registry';
+import { aliveOnly, allOf, caveats, choosePlayers, demonNoKillKey, isImpaired, moveReminder, notSelf, proposeDeath, target, yesNoInfo } from '../common';
 
 // ---------------------------------------------------------------------------
 // Local helpers
@@ -14,9 +13,9 @@ const list = (seats: Seat[]) => (seats.length ? seats.map((s) => s.name).join(' 
 const TYPE_NAME: Record<string, string> = { townsfolk: 'Townsfolk', outsider: 'Outsider', minion: 'Minion', demon: 'Demon', traveller: 'Traveller' };
 const typeName = (t: Team | undefined) => (t ? TYPE_NAME[t] ?? t : 'no character');
 
-/** Truly drunk or poisoned (not merely "No Ability" / deluded). */
+/** Truly drunk or poisoned (not deluded, not a spent "No Ability"). */
 function drunkOrPoisoned(ctx: RuleCtx, s: Seat): boolean {
-  return ctx.h.impairments(s).some((t) => /drunk|poison/i.test(t));
+  return ctx.h.isDrunkOrPoisoned(s);
 }
 
 /** Lycanthrope: while a sober Lycanthrope lives, the Faux Paw player registers as evil. */
@@ -63,12 +62,6 @@ function diedTodayOrTonight(ctx: RuleCtx, s: Seat): boolean {
   return ctx.game.deaths.some((d) => d.seatId === s.id && d.phase === 'day' && d.n === ctx.n - 1);
 }
 
-const DEMON_NO_KILL = (n: number) => `demon:noKill:night${n}`;
-
-/** Re-run another character's rules for this seat (Amnesiac, Alchemist). */
-function borrowedCtx(ctx: RuleCtx, characterId: string): RuleCtx {
-  return { ...ctx, characterId, seat: ctx.seat ? { ...ctx.seat, perceived: null } : null };
-}
 
 // ---------------------------------------------------------------------------
 // "You start knowing" helpers (Steward, Knight, Noble)
@@ -121,7 +114,6 @@ function knowRules(opts: {
 // Alchemist
 
 function alchemistMinion(ctx: RuleCtx, s: Seat): string | undefined {
-  if (s.perceived && ctx.char(s.perceived)?.team === 'minion') return s.perceived;
   return ctx.h.mem<string>(`alchemist:minion:${s.id}`);
 }
 
@@ -146,41 +138,21 @@ interface AmnesiacAbility {
 const amnesiacKey = (s: Seat) => `amnesiac:ability:${s.id}`;
 const amnesiacAbility = (ctx: RuleCtx) => ctx.h.mem<AmnesiacAbility>(amnesiacKey(me(ctx))) ?? {};
 
-function amnesiacNight(first: boolean): NightAction {
-  const borrowed = (ctx: RuleCtx) => {
-    const ab = amnesiacAbility(ctx);
-    if (!ab.character) return null;
-    const r = rulesFor(ab.character);
-    return { id: ab.character, act: first ? r?.firstNight : r?.otherNight, sub: borrowedCtx(ctx, ab.character) };
-  };
+/** The Amnesiac's own step: only for an ability written as free text (a character-based one runs via actsAs). */
+function amnesiacNight(): NightAction {
   return {
     wake: (ctx) => {
-      const b = borrowed(ctx);
-      if (!b) return true;
-      const c = ctx.char(b.id);
-      const acts = first ? c?.firstNight || c?.firstNightReminder : c?.otherNight || c?.otherNightReminder;
-      if (!acts) return `The ${ctx.h.charName(b.id)} ability doesn't act tonight`;
-      return b.act?.wake?.(b.sub) ?? true;
-    },
-    choose: { players: 3, minPlayers: 0, characters: 1, prompt: 'What does the Amnesiac choose (if anything)?' },
-    info: (ctx, c) => {
-      const b = borrowed(ctx);
       const ab = amnesiacAbility(ctx);
-      const res = b?.act?.info?.(b.sub, c) ?? null;
-      if (res) return res;
-      const what = b ? `the ${ctx.h.charName(b.id)} ability` : ab.text ? `"${ab.text}"` : 'the ability you decided';
+      if (ab.character) return `Uses the ${ctx.h.charName(ab.character)} ability (its own step)`;
+      return true;
+    },
+    choose: { players: 3, minPlayers: 0, characters: 1, prompt: 'What does the Amnesiac choose (if anything)?', text: { prompt: 'Notes on what they chose / learnt', placeholder: 'optional' } },
+    info: (ctx) => {
+      const ab = amnesiacAbility(ctx);
+      const what = ab.text ? `"${ab.text}"` : 'the ability you decided';
       return { headline: `Run ${what} — explain nothing`, detail: 'Do whatever the Amnesiac’s secret ability needs tonight.', caveats: infoCaveats(ctx) };
     },
-    resolve: (ctx, c) => {
-      const b = borrowed(ctx);
-      return b?.act?.resolve?.(b.sub, c) ?? [];
-    },
-    hints: (ctx, c) => {
-      const b = borrowed(ctx);
-      const out = b?.act?.hints?.(b.sub, c) ?? [];
-      if (!b && !amnesiacAbility(ctx).text) out.push({ level: 'warn', text: 'No ability recorded for the Amnesiac — decide it (setup task).' });
-      return out;
-    },
+    hints: (ctx) => (amnesiacAbility(ctx).text ? [] : [{ level: 'warn', text: 'No ability recorded for the Amnesiac — decide it (setup task).' }]),
   };
 }
 
@@ -328,7 +300,6 @@ export const rules: AbilityRules[] = [
   // --- Alchemist ------------------------------------------------------------
   {
     id: 'alchemist',
-    perceivedPool: (ctx) => ctx.h.scriptCharacters('minion'),
     setup: [
       {
         id: 'alchemist:minion',
@@ -351,7 +322,6 @@ export const rules: AbilityRules[] = [
           if (!m) return [];
           return [
             { type: 'memory', key: `alchemist:minion:${me(ctx).id}`, value: m },
-            { type: 'setPerceived', seatId: me(ctx).id, character: m },
             { type: 'removeReminder', seatId: me(ctx).id, source: 'alchemist', label: 'Is The Alchemist' },
             { type: 'reminder', seatId: me(ctx).id, source: 'alchemist', label: 'Is The Alchemist' },
           ];
@@ -371,25 +341,14 @@ export const rules: AbilityRules[] = [
       hints: (ctx) => {
         const m = alchemistMinion(ctx, me(ctx));
         if (!m) return [{ level: 'warn', text: 'Choose the Alchemist’s Minion ability first (setup task).' }];
-        return ALCHEMIST_JINX[m] ? [{ level: 'rule', source: m, text: ALCHEMIST_JINX[m] }] : [];
+        const out: Hint[] = [{ level: 'info', text: `${me(ctx).name} acts with the ${ctx.h.charName(m)} ability at its place in the night order. If a choice badly hurts good, ask them to choose again.` }];
+        if (ALCHEMIST_JINX[m]) out.push({ level: 'rule', source: m, text: ALCHEMIST_JINX[m] });
+        return out;
       },
     },
-    // The engine runs the Minion's step for the seat as "perceived"; the
-    // Alchemist really has that ability, so apply the Minion's effects.
-    asPerceived: (ctx, perceived, choice) => {
-      if (perceived !== alchemistMinion(ctx, me(ctx))) return { effects: [], hints: [] };
-      const r = rulesFor(perceived);
-      const act = ctx.isFirstNight ? r?.firstNight : r?.otherNight;
-      const sub = borrowedCtx(ctx, perceived);
-      const effects = act?.resolve?.(sub, choice) ?? [];
-      const hints = act?.hints?.(sub, choice) ?? [];
-      return {
-        effects,
-        hints: [
-          { level: 'info', text: `${me(ctx).name} is the Alchemist: the ${ctx.h.charName(perceived)} ability works. If the choice badly hurts good, ask them to choose again.` },
-          ...hints,
-        ],
-      };
+    actsAs: (ctx) => {
+      const m = ctx.seat ? alchemistMinion(ctx, ctx.seat) : undefined;
+      return m ? [m] : [];
     },
     tips: [
       'The Alchemist is good. Wake them at their Minion’s place in the night order.',
@@ -452,7 +411,8 @@ export const rules: AbilityRules[] = [
         choose: {
           characters: 1,
           characterPool: (ctx) => ctx.h.scriptCharacters(),
-          prompt: 'Base it on a character (optional) — or write the ability in the note.',
+          prompt: 'Base it on a character (optional) — or write the ability below.',
+          text: { prompt: 'The Amnesiac’s ability, in your words', placeholder: 'e.g. Each night, learn if a neighbour is evil' },
         },
         done: (ctx) => !!(ctx.h.mem<AmnesiacAbility>(amnesiacKey(me(ctx)))?.character || ctx.h.mem<AmnesiacAbility>(amnesiacKey(me(ctx)))?.text),
         resolve: (ctx, c) => [
@@ -462,14 +422,23 @@ export const rules: AbilityRules[] = [
         ],
       },
     ],
-    firstNight: amnesiacNight(true),
-    otherNight: amnesiacNight(false),
+    firstNight: amnesiacNight(),
+    otherNight: amnesiacNight(),
+    actsAs: (ctx) => {
+      const c = ctx.seat ? ctx.h.mem<AmnesiacAbility>(amnesiacKey(ctx.seat))?.character : undefined;
+      return c ? [c] : [];
+    },
     day: [
       {
         id: 'amnesiac:guess',
         label: 'Amnesiac guess',
         available: (ctx) => (me(ctx).dead ? 'Dead' : true),
-        choose: { characters: 1, characterPool: (ctx) => ctx.h.scriptCharacters(), prompt: 'What does the Amnesiac guess? (pick a character or write it in the note)' },
+        choose: {
+          characters: 1,
+          characterPool: (ctx) => ctx.h.scriptCharacters(),
+          prompt: 'What does the Amnesiac guess? (pick a character or write it)',
+          text: { prompt: 'Their guess, in their words', placeholder: 'e.g. I learn who is evil' },
+        },
         resolve: (ctx, c) => [
           { type: 'log', text: `Amnesiac guessed: ${c.characters[0] ? ctx.h.charName(c.characters[0]) : c.note ?? '?'}`, seats: [me(ctx).id] },
         ],
@@ -624,17 +593,26 @@ export const rules: AbilityRules[] = [
           level: 'rule',
           source: 'princess',
           text: 'The Cannibal nominated, executed and killed the Princess: the Demon doesn’t kill tonight.',
-          effects: ctx.h.demons().map((d) => ({ type: 'reminder', seatId: d.id, source: 'princess', label: "Doesn't Kill" }) as Effect),
+          effects: [
+            ...ctx.h.demons().map((d) => ({ type: 'reminder', seatId: d.id, source: 'princess', label: "Doesn't Kill" }) as Effect),
+            { type: 'memory', key: demonNoKillKey(ctx.game.phase.kind === 'day' ? ctx.n + 1 : ctx.n), value: 'princess' },
+          ],
           action: "Mark Doesn't Kill",
         });
       return out;
     },
+    actsAs: (ctx) => {
+      const s = ctx.seat;
+      if (!s || s.dead) return [];
+      const lunch = ctx.h.withReminder('cannibal', 'Lunch')[0];
+      // Evil lunch: the Cannibal is poisoned instead and gains nothing.
+      if (!lunch?.character || ctx.h.hasReminder(s, 'cannibal', 'Poisoned')) return [];
+      return [lunch.character];
+    },
     atDusk: (ctx) => {
       const s = me(ctx);
-      if (s.dead) return [];
-      const lunch = ctx.h.withReminder('cannibal', 'Lunch')[0];
-      if (!lunch?.character || ctx.h.hasReminder(s, 'cannibal', 'Poisoned')) return [];
-      return [{ level: 'info', text: `${s.name} (Cannibal) has the ${ctx.h.charName(lunch.character)} ability — wake them at its place in the night order.` }];
+      if (s.dead || !ctx.h.hasReminder(s, 'cannibal', 'Poisoned')) return [];
+      return [{ level: 'info', text: `${s.name} (Cannibal) ate an evil player: they are poisoned. You may wake them as if they had a good ability and give false info.` }];
     },
     tips: ['The Cannibal has the ability of the most recent executee who died. If that player was evil, the Cannibal is poisoned instead (gets false info).'],
   },
@@ -821,7 +799,7 @@ export const rules: AbilityRules[] = [
         const t = target(ctx, c);
         if (!t || isImpaired(ctx) || regEvil(ctx, t)) return [];
         const d = proposeDeath(ctx, t, 'night');
-        return [...d.effects, { type: 'memory', key: DEMON_NO_KILL(ctx.n), value: 'lycanthrope' }];
+        return [...d.effects, { type: 'memory', key: demonNoKillKey(ctx.n), value: 'lycanthrope' }];
       },
       hints: (ctx, c) => {
         const t = target(ctx, c);
@@ -929,11 +907,11 @@ export const rules: AbilityRules[] = [
         },
       ];
     },
-    atDusk: (ctx) => {
-      const s = me(ctx);
+    actsAs: (ctx) => {
+      const s = ctx.seat;
+      if (!s || s.dead || !ctx.h.hasReminder(s, 'pixie', 'Has Ability')) return [];
       const ch = ctx.h.mem<string>(`pixie:${s.id}`);
-      if (s.dead || !ch || !ctx.h.hasReminder(s, 'pixie', 'Has Ability')) return [];
-      return [{ level: 'info', text: `${s.name} (Pixie) has the ${ctx.h.charName(ch)} ability — wake them at its place in the night order.` }];
+      return ch ? [ch] : [];
     },
     tips: ['If the Pixie is not publicly mad about their character, you may execute them.'],
   },
@@ -1016,7 +994,7 @@ export const rules: AbilityRules[] = [
           ? []
           : [
               ...ctx.h.demons().map((d) => ({ type: 'reminder', seatId: d.id, source: 'princess', label: "Doesn't Kill" }) as Effect),
-              { type: 'memory', key: DEMON_NO_KILL(ctx.n), value: 'princess' },
+              { type: 'memory', key: demonNoKillKey(ctx.n), value: 'princess' },
             ],
     },
     expires: { "Doesn't Kill": 'dawn' },

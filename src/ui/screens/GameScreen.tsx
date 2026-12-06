@@ -26,6 +26,7 @@ export function GameScreen() {
   const big = useApp((s) => s.settings.bigTokens);
   const { pick, vote, togglePick, openSeat, seatSheet, setVote } = useGameUI();
   const [menu, setMenu] = useState(false);
+  const dockOpen = useGameUI((s) => s.dockOpen);
   // Clear transient modes when the phase changes.
   useEffect(() => {
     useGameUI.setState({ pick: null, vote: null });
@@ -108,10 +109,13 @@ export function GameScreen() {
       </div>
       <div className="game-body">
         <div className="grim-wrap">
-          {pick?.prompt && <div className="pick-banner">{pick.prompt}</div>}
+          {pick?.prompt && pick.key === 'nominate' && <div className="pick-banner">{pick.prompt}</div>}
           <Grimoire game={game} decor={decor} onSeat={onSeat} onSeatLong={(s) => openSeat(s.id)} center={center} big={big} />
         </div>
-        <div className="dock">
+        <div className={`dock ${dockOpen ? '' : 'collapsed'}`}>
+          <button className="dock-handle" onClick={() => useGameUI.setState({ dockOpen: !dockOpen })} aria-label={dockOpen ? 'Collapse panel' : 'Expand panel'}>
+            <span />
+          </button>
           {game.phase.kind === 'setup' && <SetupDock game={game} />}
           {game.phase.kind === 'night' && <NightDock game={game} />}
           {game.phase.kind === 'day' && <DayDock game={game} />}

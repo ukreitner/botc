@@ -4,8 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Gavel, Hand, Moon, Timer, Megaphone, X, Check, Undo2 } from 'lucide-react';
 import type { Game, Nomination } from '../../engine/types';
 import { makeLookup } from '../../engine/data';
-import { applyEffects, closeVote, execute, nominate, onTheBlock, startNight, update, voteCount, voteThreshold } from '../../engine/game';
-import { executionHints, nominationHints, standingHints } from '../../engine/hints';
+import { applyEffects, closeVote, execute, nominate, onTheBlock, startNight, update, voteCount, voteThreshold, voteThresholdFor } from '../../engine/game';
+import { executionHints, nominationHints, standingHints, voteClosedHints } from '../../engine/hints';
 import type { Hint } from '../../rules/types';
 import { commit, useApp } from '../../store';
 import { useGameUI } from '../gameUi';
@@ -26,6 +26,7 @@ export function DayDock({ game }: { game: Game }) {
   const standing = useMemo(() => standingHints(game), [game]);
   const nominating = pick?.key === 'nominate';
   const openVote = today.find((n) => !n.closed);
+  const afterVote = useGameUI((s) => s.afterVote);
 
   const apply = (h: Hint) => {
     commit(applyEffects(game, h.effects ?? []));
@@ -110,6 +111,24 @@ export function DayDock({ game }: { game: Game }) {
         </div>
       )}
       {openVote && <NominationHints game={game} n={openVote} />}
+      {afterVote && afterVote.length > 0 && (
+        <div className="col" style={{ gap: 6, marginTop: 8 }}>
+          {afterVote.map((h, i) => (
+            <HintView
+              key={i}
+              hint={h}
+              lookup={lookup}
+              onApply={(hh) => {
+                apply(hh);
+                useGameUI.setState({ afterVote: null });
+              }}
+            />
+          ))}
+          <button className="btn small ghost" onClick={() => useGameUI.setState({ afterVote: null })}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="dock-foot col" style={{ gap: 8 }}>
         {nominating ? (
@@ -244,7 +263,7 @@ function VotePanel({ game }: { game: Game }) {
   if (!vote || !n) return null;
   const nm = (id: string) => game.seats.find((s) => s.id === id)?.name ?? '?';
   const day = n.day;
-  const threshold = voteThreshold(game);
+  const threshold = voteThresholdFor(game, n);
   const best = Math.max(0, ...game.nominations.filter((x) => x.day === day && x.closed && x.id !== n.id && !x.exile).map(voteCount));
   const count = override ?? vote.hands.length;
   const need = Math.max(threshold, best + (best >= threshold ? 1 : 0));
@@ -267,8 +286,11 @@ function VotePanel({ game }: { game: Game }) {
   };
   const finish = () => {
     const ordered = order.filter((id) => vote.hands.includes(id));
-    commit(closeVote(game, n.id, ordered, override ?? undefined));
+    const next = closeVote(game, n.id, ordered, override ?? undefined);
+    commit(next);
     setVote(null);
+    const after = voteClosedHints(next, n.id);
+    if (after.length) useGameUI.setState({ afterVote: after });
     const c = override ?? ordered.length;
     toast(c >= need ? `${nm(n.nominee)} is on the block with ${c}` : best >= threshold && c === best ? `Tied at ${c} — nobody is on the block` : `${c} vote${c === 1 ? '' : 's'} — not enough`);
   };

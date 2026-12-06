@@ -78,9 +78,10 @@ describe('fabled night steps', () => {
     let g = toNight(mk(['toymaker'], five), 1);
     const st = stepFor(g, 'toymaker');
     const res = info(g, st)!;
-    expect(res.headline).toMatch(/fewer than 7/);
-    expect(res.cards?.find((c) => c.kind === 'thisIsTheDemon')?.players).toEqual(ids(g, 'Ana'));
-    expect(res.cards?.find((c) => c.kind === 'theseAreYourMinions')?.players).toEqual(ids(g, 'Cat'));
+    expect(res.detail).toMatch(/fewer than 7/);
+    // The engine's Minion & Demon info steps now wake despite 5 players.
+    expect(steps(g).find((s) => s.id === 'MINION_INFO')?.wakes).toBe(true);
+    expect(steps(g).find((s) => s.id === 'DEMON_INFO')?.wakes).toBe(true);
     expect(texts(rulesFor('toymaker')!.evilInfo!(ctx(g, 'toymaker'), 'minionInfo'))).toMatch(/anyway/);
     g = resolve(g, st);
     expect(seat(g, 'Ana').reminders.map((r) => r.label)).toEqual(['Final Night: No Attack']);
@@ -97,6 +98,11 @@ describe('fabled night steps', () => {
     const st2 = stepFor(g, 'toymaker');
     expect(st2.wakes).toBe(true);
     expect(info(g, st2)?.headline).toContain('Do NOT wake Ana');
+    // Confirming it blocks every Demon kill tonight.
+    g = resolve(g, st2);
+    const imp = outcome(g, stepFor(g, 'imp'), { targets: ids(g, 'Eve') });
+    expect(imp.effects.some((e) => e.type === 'kill')).toBe(false);
+    expect(texts(imp.hints)).toMatch(/Toymaker/);
   });
 
   it('Toymaker: at dawn, a Demon who chose nobody has used its no-attack night', () => {
@@ -111,10 +117,21 @@ describe('fabled night steps', () => {
     expect(seat(g, 'Ana').reminders).toEqual([]);
   });
 
+  it('Angel / Hell\'s Librarian "No Ability" takes the ability away (not drunkenness)', () => {
+    let g = toDay(mk(['angel']), 1);
+    g = applyEffects(g, [{ type: 'reminder', seatId: seat(g, 'Ben').id, source: 'angel', label: 'No Ability' }]);
+    const c = ctx(g, 'angel');
+    expect(c.h.hasLostAbility(seat(g, 'Ben'))).toBe(true);
+    expect(c.h.isDrunkOrPoisoned(seat(g, 'Ben'))).toBe(false);
+    g = toNight(g, 2);
+    expect(stepFor(g, 'empath').wakes).toMatch(/No ability/);
+  });
+
   it('Toymaker with 7+ players: no evil-info note, but the Demon is still marked', () => {
     const g = toNight(mk(['toymaker']), 1);
     expect(rulesFor('toymaker')!.evilInfo!(ctx(g, 'toymaker'), 'minionInfo')).toEqual([]);
     expect(info(g, stepFor(g, 'toymaker'))?.cards).toBeUndefined();
+    expect(steps(g).find((s) => s.id === 'DEMON_INFO')?.wakes).toBe(true);
   });
 
   it('Duchess: counts evil visitors; the False Info visitor gets a different number', () => {
@@ -148,7 +165,8 @@ describe('fabled night steps', () => {
 
   it('Tor: skips evil info; newly dead players learn who they were', () => {
     let g = toNight(mk(['tor']), 1);
-    expect(texts(rulesFor('tor')!.evilInfo!(ctx(g, 'tor'), 'demonInfo'))).toMatch(/skip/i);
+    expect(steps(g).find((s) => s.id === 'MINION_INFO')?.wakes).toMatch(/Tor/);
+    expect(steps(g).find((s) => s.id === 'DEMON_INFO')?.wakes).toMatch(/Tor/);
     g = toDay(g, 1);
     g = execute(g, seat(g, 'Cat').id);
     g = startNight(g);

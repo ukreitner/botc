@@ -238,14 +238,14 @@ const OUTSIDERS: AbilityRules[] = [
         if (jinxed.length) out.push({ level: 'warn', text: `Heretic jinx: the Heretic can’t be in play with the ${jinxed.map((c) => ctx.h.charName(c)).join(' / ')}.` });
         return out;
       }
-      const w = pendingBasicWin(ctx);
-      if (!w) return out;
-      if (isImpaired(ctx)) {
-        out.push({ level: 'info', text: 'The Heretic is drunk or poisoned — results are NOT inverted.' });
-        return out;
-      }
-      out.push(win(other(w), 'Heretic: the result is inverted', `Heretic in play: ${w} would win, so ${other(w)} wins instead. Apply this last, after every other ability.`));
+      if (pendingBasicWin(ctx) && isImpaired(ctx)) out.push({ level: 'info', text: 'The Heretic is drunk or poisoned — results are NOT inverted.' });
       return out;
+    },
+    // The engine's generic win hint (no Demon / 2 left) is inverted here.
+    modifyWin: (ctx, w) => {
+      // Another ability already turned this into "no win yet" (Scarlet Woman, Mastermind...).
+      if (isImpaired(ctx) || w.hint.level !== 'win') return undefined;
+      return win(other(w.winner), 'Heretic: the result is inverted', `Heretic in play: ${w.winner} would win, so ${other(w.winner)} wins instead. Apply this last, after every other ability.`);
     },
     tips: ['Apply the Heretic as the very last step of every win check — including Saint, Damsel, Goblin and Fearmonger wins.', 'Works while dead; suppressed while drunk or poisoned.'],
   },
@@ -336,6 +336,11 @@ const OUTSIDERS: AbilityRules[] = [
       const z = me(ctx);
       if (z.dead || ctx.h.aliveCount() < 5) return [];
       return [{ level: 'rule', text: `${z.name} is the Zealot: with ${ctx.h.aliveCount()} players alive they MUST vote for this nomination.` }];
+    },
+    onVoteClosed: (ctx, n) => {
+      const z = me(ctx);
+      if (n.exile || z.dead || isImpaired(ctx) || ctx.h.aliveCount() < 5 || n.votes.includes(z.id)) return [];
+      return [{ level: 'warn', text: `${z.name} (Zealot) did not vote for ${ctx.h.name(n.nominee)} — with ${ctx.h.aliveCount()} alive they must. Remind them (your call whether to recount).` }];
     },
     tips: ['Remind the Zealot at the table rather than penalising them.', 'The obligation lapses once fewer than 5 players are alive.'],
   },
@@ -486,6 +491,7 @@ function harpyStep(): NightAction {
         headline: `Wake ${a.name}: show THIS CHARACTER SELECTED YOU + Harpy, then point at ${b.name}`,
         detail: `Tomorrow ${a.name} must be mad that ${b.name} is evil, or one or both might die.`,
         cards: [{ kind: 'thisCharacterSelectedYou', characters: ['harpy'], players: [b.id] }],
+        shownTo: [{ seatId: a.id, card: { kind: 'thisCharacterSelectedYou', characters: ['harpy'], players: [b.id] } }],
       };
     },
     resolve: (ctx, c) => {
@@ -583,6 +589,7 @@ function widowStep(): NightAction {
         headline: `Show the Grimoire for as long as needed${know ? `, then wake ${know.name} and show the Widow token` : ''}`,
         detail: ctx.h.inPlay('magician') ? 'Magician jinx: remove the Demon’s and Magician’s tokens before showing the Grimoire.' : undefined,
         cards: know ? [{ kind: 'characters', characters: ['widow'], players: [know.id], text: 'A Widow is in play' }] : [],
+        shownTo: know ? [{ seatId: know.id, card: { kind: 'characters', characters: ['widow'], text: 'A Widow is in play' } }] : [],
       };
     },
     resolve: (ctx, c) => {
@@ -639,10 +646,16 @@ const MINIONS: AbilityRules[] = [
         if (ab && BOFFIN_BANNED.includes(ab)) out.push({ level: 'warn', text: `Jinx: the Demon cannot have the ${ctx.h.charName(ab)} ability.` });
         if (ab === 'cultleader' || ab === 'goon') out.push({ level: 'info', text: `Jinx: the Demon can’t turn good due to the ${ctx.h.charName(ab)} ability.` });
         if (ab === 'alchemist' || ctx.h.inPlay('alchemist')) out.push({ level: 'info', source: 'alchemist', text: 'Jinx: an Alchemist-Boffin doesn’t learn which ability the Demon has.' });
-        if (ab && ctx.char(ab)?.firstNight) out.push({ level: 'info', text: `Run the ${ctx.h.charName(ab)} ability for the Demon at its own night position.` });
+        if (ab) out.push({ level: 'info', text: `The Demon's ${ctx.h.charName(ab)} ability appears on the night sheet at its own position.` });
         if (isImpaired(ctx)) out.push(impairedHint(ctx, 'the Demon loses the good ability while the Boffin is'));
         return out;
       },
+    },
+    // The Demon has the ability while the Boffin is alive and sober (the Demon's own state doesn't matter).
+    grants: (ctx) => {
+      const ab = boffinAbility(ctx);
+      if (!ab || !ctx.seat || ctx.seat.dead || isImpaired(ctx)) return [];
+      return ctx.h.demons().map((d) => ({ seatId: d.id, character: ab }));
     },
     check: (ctx) => {
       const ab = boffinAbility(ctx);
@@ -815,6 +828,7 @@ const MINIONS: AbilityRules[] = [
   {
     id: 'mezepheles',
     firstNight: {
+      choose: { text: { prompt: 'What is the secret word?', placeholder: 'e.g. “banana”' } },
       info: (ctx, c) => {
         const w = c.note || ctx.h.mem<string>('mezepheles:word');
         return { headline: w ? `Show the secret word: “${w}”` : 'Show the secret word (write it down first)', cards: w ? [{ kind: 'custom', text: w }] : [] };
@@ -829,9 +843,11 @@ const MINIONS: AbilityRules[] = [
       info: (ctx) => {
         const t = ctx.h.withReminder('mezepheles', 'Turns Evil')[0];
         if (!t) return null;
+        const card: Card = { kind: 'youAreEvil', players: [t.id] };
         return {
           headline: isImpaired(ctx) ? `${t.name} stays good (Mezepheles drunk/poisoned)` : `Wake ${t.name}: show YOU ARE + thumbs down`,
-          cards: isImpaired(ctx) ? [] : [{ kind: 'youAreEvil', players: [t.id] }],
+          cards: isImpaired(ctx) ? [] : [card],
+          shownTo: isImpaired(ctx) ? [] : [{ seatId: t.id, card }],
         };
       },
       resolve: (ctx) => {
@@ -867,6 +883,26 @@ const MINIONS: AbilityRules[] = [
       if (me(ctx).dead || isImpaired(ctx)) return [];
       const out: Hint[] = [{ level: 'rule', text: 'Organ Grinder: votes with eyes closed; say nothing about the tally. Track the leader with About To Die.' }];
       if (ctx.h.inPlay('butler')) out.push({ level: 'info', source: 'butler', text: 'Jinx: the Butler may raise their hand, but it only counts if their master voted.' });
+      return out;
+    },
+    onVoteClosed: (ctx, n) => {
+      if (n.exile || me(ctx).dead || isImpaired(ctx)) return [];
+      const v = n.voteCount ?? n.votes.length;
+      const others = ctx.game.nominations.filter((x) => x.day === n.day && x.closed && !x.exile && x.id !== n.id).map((x) => x.voteCount ?? x.votes.length);
+      const best = Math.max(0, ...others);
+      const out: Hint[] = [{ level: 'rule', text: `Organ Grinder: say nothing — the tally (${v}) stays secret.` }];
+      if (v > best)
+        out.push({
+          level: 'info',
+          text: `${ctx.h.name(n.nominee)} now leads with ${v} — move About To Die if they reach the threshold.`,
+          effects: [
+            { type: 'removeReminder', source: 'organgrinder', label: 'About To Die' },
+            { type: 'reminder', seatId: n.nominee, source: 'organgrinder', label: 'About To Die' },
+          ],
+          action: `${ctx.h.name(n.nominee)}: About To Die`,
+        });
+      else if (v === best && v > 0)
+        out.push({ level: 'info', text: `Tie at ${v}: nobody is about to die.`, effects: [{ type: 'removeReminder', source: 'organgrinder', label: 'About To Die' }], action: 'Remove About To Die' });
       return out;
     },
     tips: ['Take dead players’ vote tokens at the end of the day so nobody can count.', 'A drunk Organ Grinder means an ordinary vote — make no comment why.'],
@@ -926,6 +962,7 @@ const MINIONS: AbilityRules[] = [
       step === 'demonInfo'
         ? [{ level: 'rule', text: 'Summoner: there is no Demon yet — skip Demon info. The Summoner gets 3 bluffs in their own step.' }]
         : [{ level: 'rule', text: 'Summoner: no Demon to show — Minions learn only each other.' }],
+    evilInfoWakes: (ctx, step) => (step === 'demonInfo' && !ctx.h.demons().length ? 'Summoner: no Demon yet — the Summoner gets bluffs in their own step' : undefined),
     onDeath: (ctx, deadId) => {
       if (deadId !== me(ctx).id || ctx.h.mem(`summoner:done:${me(ctx).id}`) || ctx.h.demons().length) return [];
       return [win('good', 'The Summoner died before creating a Demon', `${me(ctx).name} (Summoner) died before creating a Demon — good wins.`)];
@@ -965,7 +1002,7 @@ const MINIONS: AbilityRules[] = [
         available: (ctx) => {
           if (me(ctx).dead) return 'Dead';
           if (isImpaired(ctx)) return 'The Vizier is drunk or poisoned';
-          if (ctx.h.executedOn(dayNo(ctx)) && ctx.game.executions.some((e) => e.day === dayNo(ctx))) return 'Already an execution today';
+          if (ctx.game.executions.some((e) => e.day === dayNo(ctx))) return 'Already an execution today';
           return vizierCandidates(ctx).length ? true : 'No vote today with a good voter';
         },
         choose: choosePlayers(1, 'Who does the Vizier execute?', (ctx, s) => {
@@ -974,7 +1011,7 @@ const MINIONS: AbilityRules[] = [
           if (fear.some((f) => f.id === s.id)) return 'Fearmonger’s chosen player (jinx)';
           return null;
         }),
-        resolve: (_ctx, c) => c.targets.map((id): Effect => ({ type: 'kill', seatId: id, cause: 'execution', by: 'vizier' })),
+        resolve: (ctx, c) => c.targets.map((id): Effect => ({ type: 'execute', seatId: id, by: 'vizier', nominationId: vizierNomination(ctx, id)?.id })),
         hints: (ctx, c) => {
           const out: Hint[] = [{ level: 'rule', text: 'This is today’s execution: no more nominations, votes or executions today.' }];
           const nom = [...ctx.game.nominations].reverse().find((n) => n.day === dayNo(ctx) && n.nominee === c.targets[0]);
@@ -985,6 +1022,23 @@ const MINIONS: AbilityRules[] = [
         },
       },
     ],
+    onVoteClosed: (ctx, n) => {
+      const v = me(ctx);
+      if (n.exile || v.dead || isImpaired(ctx)) return [];
+      if (ctx.game.executions.some((e) => e.day === n.day)) return [];
+      if (!n.votes.some((id) => ctx.h.seatById(id)?.alignment === 'good')) return [];
+      const nominee = ctx.h.seatById(n.nominee);
+      if (!nominee || nominee.dead) return [];
+      if (ctx.h.hasReminder(nominee, 'fearmonger', 'Fear')) return [{ level: 'info', source: 'fearmonger', text: `A good player voted, but ${nominee.name} is the Fearmonger’s choice: the Vizier can’t execute them immediately (jinx).` }];
+      return [
+        {
+          level: 'rule',
+          text: `A good player voted for ${nominee.name}: ${v.name} (Vizier) may choose to execute them immediately.`,
+          effects: [{ type: 'execute', seatId: nominee.id, by: 'vizier', nominationId: n.id }],
+          action: `Vizier executes ${nominee.name}`,
+        },
+      ];
+    },
     tips: ['No vote threshold needed — one good voter is enough.', 'The Vizier’s execution counts as the day’s only execution.'],
   },
   {
@@ -1049,6 +1103,10 @@ function marionetteSwap(ctx: RuleCtx, c: StepChoice): Effect[] {
   out.push({ type: 'removeReminder', source: 'marionette', label: 'Is The Marionette' });
   out.push({ type: 'reminder', seatId: t.id, source: 'marionette', label: 'Is The Marionette' });
   return out;
+}
+
+function vizierNomination(ctx: RuleCtx, nominee: string) {
+  return [...ctx.game.nominations].reverse().find((n) => n.day === dayNo(ctx) && n.nominee === nominee && !n.exile);
 }
 
 function vizierCandidates(ctx: RuleCtx): string[] {

@@ -790,10 +790,28 @@ function sirenOutcome(ctx: RuleCtx, c: StepChoice): { effects: Effect[]; hints: 
   return proposeDeath(ctx, t, 'demon');
 }
 
+/** Cards the converted Outsider sees (recorded for the Smuggler via shownTo). */
+function sirenInfo(ctx: RuleCtx, c: StepChoice): InfoResult | null {
+  const r = sirenOutcome(ctx, c);
+  const conv = r.effects.find((e) => e.type === 'setAlignment');
+  if (!conv || !ctx.seat) return null;
+  const t = ctx.h.seatById(conv.seatId)!;
+  return {
+    headline: `Wake ${t.name}: point at ${ctx.seat.name}, show the ${ctx.h.charName(t.character)} token, thumbs-down (you are evil)`,
+    detail: 'Then give the Siren a thumbs-up.',
+    shownTo: [
+      { seatId: t.id, card: { kind: 'thisCharacterSelectedYou', characters: ['siren'], players: [ctx.seat.id] } },
+      { seatId: t.id, card: { kind: 'youAre', characters: [t.character!] } },
+      { seatId: t.id, card: { kind: 'youAreEvil' } },
+    ],
+  };
+}
+
 const siren: AbilityRules = {
   id: 'siren',
   otherNight: {
     choose: choosePlayers(1, 'Who does the Siren choose?'),
+    info: sirenInfo,
     resolve: (ctx, c) => sirenOutcome(ctx, c).effects,
     hints: (ctx, c) => sirenOutcome(ctx, c).hints,
   },

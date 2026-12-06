@@ -3,6 +3,10 @@ import type { Card, Game, Seat, StepChoice, Team } from '../engine/types';
 import type { Helpers, Hint, RuleCtx } from './types';
 
 const IMPAIR = /\b(drunk|poisoned)\b/i;
+/** Labels that mention drunkenness but don't make the carrier drunk. */
+const NOT_IMPAIR = /everyone is drunk|sober/i;
+/** Reminder sources whose "No Ability" takes a player's ability away (others are spent-ability markers). */
+const ABILITY_LOSS = new Set(['preacher', 'angel', 'hellslibrarian', 'generic']);
 
 /** Characters that may register as something else, with a description. */
 const MISREGISTERS: Record<string, string> = {
@@ -28,11 +32,16 @@ export function makeCtx(game: Game, characterId: string, seat: Seat | null = nul
     char: (id) => (id ? char(id) : undefined),
     h: undefined as unknown as Helpers,
   };
-  ctx.h = makeHelpers(game, char);
+  ctx.h = makeHelpers(game, char, characterId);
   return ctx;
 }
 
-export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>): Helpers {
+/**
+ * `characterId` = the rule that is running. A deluded seat (Lunatic,
+ * Marionette...) only counts as impaired while running the character it
+ * thinks it is, never for its real character's own rules.
+ */
+export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>, characterId?: string): Helpers {
   const seats = () => game.seats;
   const seatById = (id: string) => game.seats.find((s) => s.id === id);
   const team = (s: Seat): Team | undefined => (s.character ? char(s.character)?.team : undefined);
@@ -58,22 +67,34 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>): He
 
   const impairments = (s: Seat): string[] => {
     const out: string[] = [];
+    // Barista: sober & healthy until dusk, whatever else is going on.
+    if (s.reminders.some((r) => /sober & healthy/i.test(r.label))) return out;
     if (s.character === 'drunk') out.push(`${s.name} is the Drunk`);
-    if (s.perceived && s.perceived !== s.character && s.character !== 'drunk')
+    if (s.perceived && s.perceived !== s.character && s.character !== 'drunk' && characterId && characterId === s.perceived)
       out.push(`${s.name} is actually the ${char(s.character ?? '')?.name ?? '?'} (thinks ${char(s.perceived)?.name ?? '?'})`);
     for (const r of s.reminders) {
-      if (IMPAIR.test(r.label)) out.push(`${char(r.source)?.name ?? 'Marker'}: ${r.label}`);
-      else if (/no ability/i.test(r.label)) out.push(`${char(r.source)?.name ?? 'Marker'}: No Ability`);
+      if (IMPAIR.test(r.label) && !NOT_IMPAIR.test(r.label)) out.push(`${char(r.source)?.name ?? 'Marker'}: ${r.label}`);
     }
-    // Vigormortis-style / global drunkenness (Minstrel "Everyone Is Drunk", etc.)
-    for (const o of game.seats)
-      for (const r of o.reminders)
-        if (/everyone is drunk/i.test(r.label) && s.alignment === 'good' && o.id !== s.id) out.push(`${char(r.source)?.name}: everyone is drunk`);
+    // Minstrel: "all other players (except Travellers) are drunk until dusk tomorrow".
+    if (!s.isTraveller)
+      for (const o of game.seats)
+        for (const r of o.reminders)
+          if (/everyone is drunk/i.test(r.label) && o.id !== s.id) out.push(`${char(r.source)?.name ?? 'Marker'}: everyone is drunk`);
     return out;
   };
 
+  const lostAbility = (s: Seat): string | null => {
+    const r = s.reminders.find((x) => {
+      if (!/^no ability$/i.test(x.label) || !ABILITY_LOSS.has(x.source) || x.source === s.character) return false;
+      // Preached Minions regain their ability while no sober, living Preacher remains.
+      if (x.source === 'preacher') return game.seats.some((p) => p.character === 'preacher' && !p.dead && impairments(p).length === 0);
+      return true;
+    });
+    return r ? `${char(r.source)?.name ?? 'Marker'}: No Ability` : null;
+  };
+
   const vortoxActive = () =>
-    game.seats.some((s) => s.character === 'vortox' && !s.dead && impairments(s).length === 0);
+    game.seats.some((s) => s.character === 'vortox' && !s.dead && impairments(s).length === 0 && !lostAbility(s));
 
   const h: Helpers = {
     seatById,
@@ -115,6 +136,8 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>): He
     isGood: (s) => !isEvil(s),
     isDrunkOrPoisoned: (s) => impairments(s).length > 0,
     impairments,
+    lostAbility,
+    hasLostAbility: (s) => !!lostAbility(s),
     misregistration: (s) => (s.character ? MISREGISTERS[s.character] ?? null : null),
     hasReminder,
     withReminder: (source, label) => game.seats.filter((s) => hasReminder(s, source, label)),
@@ -123,6 +146,8 @@ export function makeHelpers(game: Game, char: ReturnType<typeof makeLookup>): He
       const out: Hint[] = [];
       const imp = impairments(s);
       if (imp.length) out.push({ level: 'warn', text: `Drunk or poisoned — you may give false information. (${imp.join('; ')})` });
+      const lost = lostAbility(s);
+      if (lost) out.push({ level: 'warn', text: `${s.name} has no ability (${lost}) — they learn nothing true.` });
       if (vortoxActive() && team(s) === 'townsfolk')
         out.push({ level: 'rule', source: 'vortox', text: 'The Vortox is in play: Townsfolk information MUST be false.' });
       const mis = game.seats.filter((o) => o.id !== s.id && o.character && MISREGISTERS[o.character]);

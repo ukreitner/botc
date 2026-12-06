@@ -12,7 +12,8 @@ import { applyEffects, createGame, setCharacter, startDay, startNight, update, a
 import { buildNight, type NightStep } from '../engine/night';
 import type { Alignment, Game, Script, Seat, StepChoice } from '../engine/types';
 import { makeCtx } from '../rules/ctx';
-import type { Effect, Hint, InfoResult } from '../rules/types';
+import type { AbilityRules, Effect, Hint, InfoResult } from '../rules/types';
+import { allRules } from '../rules/registry';
 import { confirmStep, stepOutcome, type StepOutcome } from '../engine/resolve';
 
 export type SeatSpec =
@@ -129,7 +130,7 @@ export function outcome(g: Game, step: NightStep, c: Partial<StepChoice> = {}): 
 export function resolve(g: Game, step: NightStep, c: Partial<StepChoice> = {}): Game {
   const ch = choice(c);
   const o = stepOutcome(g, step, ch);
-  return confirmStep(g, step, ch, o.effects, (o.info?.cards ?? []).slice(0, 1).map((card) => ({ seatId: step.seatId ?? '', card })));
+  return confirmStep(g, step, ch, o.effects, [...(o.info?.cards ?? []).slice(0, 1).map((card) => ({ seatId: step.seatId ?? '', card })), ...o.shownTo]);
 }
 
 /** Night -> dawn -> day; applies queued deaths. */
@@ -138,3 +139,18 @@ export function dawn(g: Game): Game {
 }
 
 export { startDay, startNight, applyEffects };
+
+/**
+ * Temporarily replace (merge into) a character's rules for a test. Returns a
+ * restore function: `const undo = patchRules('chef', { actsAs: () => ['empath'] }); ...; undo();`
+ */
+export function patchRules(id: string, patch: Partial<AbilityRules>): () => void {
+  const all = allRules();
+  const had = Object.prototype.hasOwnProperty.call(all, id);
+  const orig = all[id];
+  all[id] = { ...(orig ?? { id }), ...patch };
+  return () => {
+    if (had) all[id] = orig;
+    else delete all[id];
+  };
+}

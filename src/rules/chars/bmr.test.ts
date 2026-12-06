@@ -3,7 +3,7 @@ import { applyEffects, dawn, game, ids, info, illegal, outcome, resolve, seat, s
 import { execute } from '../../engine/game';
 import { deathHints, executionHints, standingHints } from '../../engine/hints';
 import { makeCtx } from '../ctx';
-import { protections } from '../common';
+import { proposeDeath, protections } from '../common';
 import { rulesFor } from '../registry';
 import type { Game } from '../../engine/types';
 import type { Effect } from '../types';
@@ -106,6 +106,20 @@ describe('Fool', () => {
     g = applyEffects(g, h!.effects!);
     expect(labels(g, 'Eve')).toEqual(['No Ability']);
     expect(prot(g, 'Eve', 'execution')).toEqual([]);
+    // A spent Fool is not drunk.
+    expect(ctxFor(g, 'fool', 'Eve').h.isDrunkOrPoisoned(seat(g, 'Eve'))).toBe(false);
+  });
+
+  it('a Demon attack proposes the Fool’s No Ability instead of the death; the second attack kills', () => {
+    let g = toNight(base(), 2);
+    let o = outcome(g, stepFor(g, 'po'), { targets: ids(g, 'Eve') });
+    expect(kills(o.effects)).toEqual([]);
+    expect(o.effects.filter((e) => e.type !== 'memory')).toEqual([{ type: 'reminder', seatId: seat(g, 'Eve').id, source: 'fool', label: 'No Ability' }]);
+    g = dawn(resolve(g, stepFor(g, 'po'), { targets: ids(g, 'Eve') }));
+    expect(seat(g, 'Eve').dead).toBe(false);
+    g = toNight(g, 3);
+    o = outcome(g, stepFor(g, 'po'), { targets: ids(g, 'Eve') });
+    expect(kills(o.effects)).toEqual(ids(g, 'Eve'));
   });
 });
 
@@ -257,9 +271,25 @@ describe('Po', () => {
     expect(info(g, ex, { targets: ids(g, 'Ana') })?.cards?.[0].kind).toBe('thisCharacterSelectedYou');
     g = resolve(g, ex, { targets: ids(g, 'Ana') });
     expect(stepFor(g, 'po').wakes).toContain('Exorcised');
+    // Even if the storyteller opens the step, the kill is blocked.
+    expect(kills(outcome(g, stepFor(g, 'po'), { targets: ids(g, 'Dan') }).effects)).toEqual([]);
     g = toNight(g, 3);
     expect(illegal(g, stepFor(g, 'exorcist'), 'Ana')).toBe('Chosen last night');
     expect(stepFor(g, 'po').wakes).toBe(true);
+  });
+
+  it('an exorcised Pukka does not wake, but its poisoned player still dies', () => {
+    let g = toNight(game('bmr', [['Ana', 'pukka'], ['Ben', 'gambler'], ['Cat', 'godfather'], ['Dan', 'chambermaid'], ['Eve', 'exorcist']]), 1);
+    g = resolve(g, stepFor(g, 'pukka'), { targets: ids(g, 'Ben') });
+    g = toNight(g, 2);
+    g = resolve(g, stepFor(g, 'exorcist'), { targets: ids(g, 'Ana') });
+    const st = stepFor(g, 'pukka');
+    expect(st.wakes).toBe(true); // the step stays: the Pukka's death still resolves
+    expect(outcome(g, st).hints[0].text).toMatch(/Exorcised: don't wake the Pukka/);
+    g = resolve(g, st, { targets: ids(g, 'Dan') });
+    expect(labels(g, 'Ben')).toEqual([]);
+    expect(labels(g, 'Dan')).toEqual([]); // no new poisoning
+    expect(g.night?.pendingDeaths.map((p) => p.seatId)).toEqual(ids(g, 'Ben'));
   });
 });
 
@@ -303,6 +333,17 @@ describe('Zombuul', () => {
     const ex = executionHints(g, seat(g, 'Ana').id).find((x) => x.source === 'zombuul');
     g = applyEffects(g, ex!.effects!);
     expect(standingHints(g).some((x) => x.source === 'zombuul')).toBe(false);
+    expect(standingHints(g).some((x) => x.level === 'win' && x.effects?.[0]?.type === 'win')).toBe(true);
+  });
+
+  it('registering dead suppresses "good wins"; a night kill then kills for real', () => {
+    let g = toDay(zg(), 1);
+    g = dayExecute(g, 'Ana');
+    g = applyEffects(g, deathHints(g, seat(g, 'Ana').id, 'execution').find((x) => x.source === 'zombuul')!.effects!);
+    expect(standingHints(g).some((x) => x.level === 'win')).toBe(false);
+    g = toNight(g, 2);
+    const pd = proposeDeath(makeCtx(g, 'godfather', seat(g, 'Cat')), seat(g, 'Ana'), 'night');
+    expect(pd.effects).toContainEqual({ type: 'memory', key: `zombuul:dead:${seat(g, 'Ana').id}`, value: true });
   });
 });
 
@@ -334,6 +375,23 @@ describe('Mastermind', () => {
     // No execution on the extra day: good wins.
     g = startNight(g);
     expect(standingHints(g).some((x) => x.source === 'mastermind' && x.effects?.[0]?.type === 'win')).toBe(true);
+  });
+
+  it('replaces the generic "good wins" with the extra day', () => {
+    let g = toDay(game('bmr', [['Ana', 'po'], ['Ben', 'mastermind'], ['Cat', 'gambler'], ['Dan', 'chambermaid'], ['Eve', 'sailor']]), 1);
+    g = dayExecute(g, 'Ana');
+    const wins = standingHints(g).filter((x) => x.level === 'win');
+    expect(wins).toEqual([]);
+    const h = standingHints(g).find((x) => x.action === 'Play 1 more day')!;
+    g = applyEffects(g, h.effects!);
+    expect(g.memory['mastermind:extraDay']).toBe(2);
+    expect(standingHints(g).filter((x) => x.level === 'win')).toEqual([]);
+  });
+
+  it('a Demon killed at night (not executed) still loses', () => {
+    let g = toNight(game('bmr', [['Ana', 'po'], ['Ben', 'mastermind'], ['Cat', 'gambler'], ['Dan', 'chambermaid'], ['Eve', 'sailor']]), 2);
+    g = applyEffects(g, [{ type: 'kill', seatId: seat(g, 'Ana').id, cause: 'night', by: 'assassin' }]);
+    expect(standingHints(g).some((x) => x.level === 'win')).toBe(true);
   });
 });
 

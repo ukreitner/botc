@@ -45,7 +45,9 @@ const failed = new Set<string>();
 
 export function CharArt({ c, size, dim }: { c: Character | undefined; size: number; dim?: boolean }) {
   const url = iconUrl(c);
-  const [err, setErr] = useState(url ? failed.has(url) : true);
+  const [, bump] = useState(0);
+  const err = !url || failed.has(url);
+  const setErr = (_: boolean) => bump((x) => x + 1);
   if (!c) return null;
   if (!url || err)
     return (
@@ -86,7 +88,9 @@ export function Token({
   className?: string;
 }) {
   const url = iconUrl(c);
-  const [err, setErr] = useState(url ? failed.has(url) : true);
+  const [, bump] = useState(0);
+  const err = !url || failed.has(url);
+  const setErr = (_: boolean) => bump((x) => x + 1);
   const team = c?.team ?? 'townsfolk';
   const name = c?.name ?? '';
   const long = name.length > 13;
@@ -131,13 +135,18 @@ export function Token({
 /** A small reminder token. */
 export function ReminderToken({ c, label, size = 34 }: { c: Character | undefined; label: string; size?: number }) {
   const url = iconUrl(c);
-  const [err, setErr] = useState(url ? failed.has(url) : true);
+  const [, bump] = useState(0);
+  const err = !url || failed.has(url);
+  const setErr = (_: boolean) => bump((x) => x + 1);
   const short = label.length > 14;
   return (
     <svg viewBox="0 0 100 100" width={size} height={size} style={{ display: 'block', overflow: 'visible' }}>
       <circle cx="50" cy="50" r="48" fill="url(#remind)" stroke={c ? `var(--${c.team})` : '#888'} strokeWidth="3" />
       {c && url && !err ? (
-        <image href={url} x="24" y="6" width="52" height="52" onError={() => setErr(true)} />
+        <image href={url} x="24" y="6" width="52" height="52" onError={() => {
+          if (url) failed.add(url);
+          setErr(true);
+        }} />
       ) : (
         <circle cx="50" cy="30" r="9" fill={c ? `var(--${c.team})` : '#888'} opacity="0.6" />
       )}

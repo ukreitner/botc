@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Game, Seat, StepChoice } from '../../engine/types';
 import type { ChooseSpec, Effect, Hint } from '../../rules/types';
 import { makeCtx } from '../../rules/ctx';
+import { maxPlayers } from '../../rules/common';
 import { applyEffects } from '../../engine/game';
 import { makeLookup } from '../../engine/data';
 import { commit } from '../../store';
@@ -33,8 +34,8 @@ export function ActionRunner({ game, action, onClose }: { game: Game; action: Ru
   void custom;
   if (!action || !ctx) return <Sheet open={false} onClose={onClose}>{null}</Sheet>;
   const ch = action.choose;
-  const maxP = ch?.players ?? 0;
-  const minP = ch?.minPlayers ?? maxP;
+  const maxP = maxPlayers(ctx, ch);
+  const minP = Math.min(ch?.minPlayers ?? maxP, maxP);
   const maxC = ch?.characters ?? 0;
   const pool = ch?.characterPool ? safe(() => ch.characterPool!(ctx), game.script.characters) : game.script.characters;
   const ready = choice.targets.length >= minP && choice.characters.length >= (maxC ? 1 : 0);
@@ -78,6 +79,14 @@ export function ActionRunner({ game, action, onClose }: { game: Game; action: Ru
           <button className={choice.yes === false ? 'on' : ''} onClick={() => setChoice({ ...choice, yes: false })}>
             {ch.yesNo.no ?? 'No'}
           </button>
+        </div>
+      )}
+      {ch?.text && (
+        <div style={{ marginBottom: 12 }}>
+          <div className="small muted" style={{ marginBottom: 4 }}>
+            {ch.text.prompt}
+          </div>
+          <input className="input" value={choice.note ?? ''} placeholder={ch.text.placeholder} onChange={(e) => setChoice({ ...choice, note: e.target.value })} />
         </div>
       )}
       {maxP > 0 && (
@@ -169,6 +178,15 @@ export function describeEffects(game: Game, effects: Effect[]): string[] {
         break;
       case 'log':
         out.push(e.text);
+        break;
+      case 'execute':
+        out.push(`${nm(e.seatId)} is executed${e.dies === false ? ' (but survives)' : ''}`);
+        break;
+      case 'swapSeats':
+        out.push(`${nm(e.a)} and ${nm(e.b)} swap seats`);
+        break;
+      case 'setVoteCount':
+        out.push(`The vote count becomes ${e.count}`);
         break;
       case 'addBluff':
         out.push(`Add ${lookup(e.character)?.name} as a bluff`);

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { dawn, effects, game, hints, ids, illegal, info, outcome, resolve, seat, stepFor, steps, toDay, toNight } from '../../test/util';
 import { closeVote, execute, nominate, update } from '../../engine/game';
-import { executionHints, nominationHints, standingHints, deathHints } from '../../engine/hints';
+import { executionHints, nominationHints, standingHints, deathHints, voteClosedHints } from '../../engine/hints';
+import { applyEffects } from '../../test/util';
+import { demonNoKillKey, maxPlayers } from '../common';
 import { adjustedDistribution } from '../../engine/setup';
 import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
@@ -48,7 +50,7 @@ describe('Kazali', () => {
     let g = toNight(game(ALL, specs), 1);
     const st = stepFor(g, 'kazali');
     expect(illegal(g, st, 'P0')).toBe('Not themself');
-    expect(illegal(g, st, 'P3', ['P1', 'P2'])).toMatch(/Only 2/);
+    expect(maxPlayers(makeCtx(g, 'kazali', seat(g, 'P0')), st.action!.choose)).toBe(2);
     expect(illegal(g, st, 'P3', ['P1'])).toBeNull();
     const c = { targets: ids(g, 'P1', 'P2'), characters: ['poisoner', 'spy'] };
     expect(info(g, st, c)?.cards).toHaveLength(2);
@@ -84,10 +86,14 @@ describe('Legion', () => {
     let g = toDay(game(ALL, [['A', 'legion'], ['B', 'legion'], ['C', 'legion'], ['D', 'chef'], ['E', 'empath']]), 1);
     g = nominate(g, seat(g, 'A').id, seat(g, 'D').id);
     g = closeVote(g, g.nominations[0].id, ids(g, 'A', 'B', 'C'));
-    expect(texts(standingHints(g))).toMatch(/Only evil players voted for D: declare the tally is 0/);
+    const h = voteClosedHints(g, g.nominations[0].id);
+    expect(h).toHaveLength(1); // once, not per Legion seat
+    expect(h[0].text).toMatch(/Only evil players voted for D: declare the tally is 0/);
+    g = applyEffects(g, h[0].effects!);
+    expect(g.nominations[0].voteCount).toBe(0);
     g = nominate(g, seat(g, 'B').id, seat(g, 'E').id);
     g = closeVote(g, g.nominations[1].id, ids(g, 'A', 'D'));
-    expect(texts(standingHints(g))).not.toMatch(/voted for E/);
+    expect(voteClosedHints(g, g.nominations[1].id)).toEqual([]);
   });
 });
 
@@ -179,6 +185,22 @@ describe("Lil' Monsta (seatless token)", () => {
     const g = toNight(base(), 1);
     const r = rulesFor('lilmonsta')!;
     expect(texts(r.evilInfo!(makeCtx(g, 'lilmonsta', null), 'demonInfo'))).toMatch(/skip Demon info/);
+  });
+
+  it('Demon info is skipped on the night sheet', () => {
+    const g = toNight(base(), 1);
+    expect(steps(g).find((x) => x.id === 'DEMON_INFO')!.wakes).toMatch(/Lil' Monsta/);
+    expect(steps(g).find((x) => x.id === 'MINION_INFO')!.wakes).toBe(true);
+  });
+
+  it('respects the shared Demon no-kill (Princess / Lycanthrope)', () => {
+    let g = toNight(base(), 1);
+    g = resolve(g, stepFor(g, 'lilmonsta'), { targets: ids(g, 'A') });
+    g = toNight(g, 2);
+    g = applyEffects(g, [{ type: 'memory', key: demonNoKillKey(2), value: 'princess' }]);
+    const o = outcome(g, stepFor(g, 'lilmonsta'), { targets: ids(g, 'C', 'D') });
+    expect(o.effects.some((e) => e.type === 'kill')).toBe(false);
+    expect(texts(o.hints)).toMatch(/Princess/);
   });
 });
 
@@ -295,7 +317,8 @@ describe('Yaggababble', () => {
     const st = stepFor(g, 'yaggababble');
     expect(st.wakes).toBe(true);
     expect(info(g, st)?.headline).toMatch(/said 2 times/);
-    expect(illegal(g, st, 'D', ['B', 'C'])).toMatch(/Only 2/);
+    expect(maxPlayers(makeCtx(g, 'yaggababble', seat(g, 'A')), st.action!.choose)).toBe(2);
+    expect(texts(hints(g, st, { targets: ids(g, 'B', 'C', 'D') }))).toMatch(/Only 2 deaths/);
     expect(effects(g, st, { targets: ids(g, 'B', 'C') })).toHaveLength(2);
     g = toNight(dawn(g), 3);
     expect(stepFor(g, 'yaggababble').wakes).toMatch(/not said/);

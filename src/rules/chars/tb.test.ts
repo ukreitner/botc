@@ -199,6 +199,13 @@ describe('Imp & Scarlet Woman', () => {
   it('Mayor target: redirect hint', () => {
     const g = toNight(game('tb', [...BASE.slice(0, 5), ['Fay', 'mayor'], BASE[6]]), 2);
     expect(texts(hints(g, stepFor(g, 'imp'), { targets: ids(g, 'Fay') }))).toMatch(/Fay is the Mayor: you may have another player die/);
+    // A redirect note, not a protection: the Mayor's death is still proposed.
+    expect(effects(g, stepFor(g, 'imp'), { targets: ids(g, 'Fay') })).toEqual([{ type: 'kill', seatId: seat(g, 'Fay').id, cause: 'demon', by: 'imp', deferred: true }]);
+  });
+  it('a poisoned Mayor gets no redirect note', () => {
+    let g = toNight(game('tb', [...BASE.slice(0, 5), ['Fay', 'mayor'], BASE[6]]), 2);
+    g = applyEffects(g, [{ type: 'reminder', seatId: seat(g, 'Fay').id, source: 'poisoner', label: 'Poisoned' }]);
+    expect(texts(hints(g, stepFor(g, 'imp'), { targets: ids(g, 'Fay') }))).not.toMatch(/Mayor/);
   });
   it('star pass: Scarlet Woman preferred at 5+ alive; old Imp dies now; new Imp does not wake', () => {
     let g = toNight(game('tb', [['Ana', 'imp'], ['Ben', 'empath'], ['Cat', 'baron'], ['Dan', 'scarletwoman'], ['Eve', 'monk'], ['Fay', 'chef'], ['Gus', 'saint'], ['Hal', 'recluse'], ['Ivy', 'soldier']]), 2);
@@ -242,6 +249,27 @@ describe('Imp & Scarlet Woman', () => {
   });
 });
 
+describe('Scarlet Woman win transform', () => {
+  it('replaces "good wins" with the SW becoming the Demon at 5+ alive', () => {
+    let g = toDay(game('tb', BASE.map((s) => (s[1] === 'poisoner' ? ['Cat', 'scarletwoman'] : s)) as SeatSpec[]), 1);
+    g = execute(g, seat(g, 'Ana').id);
+    const win = standingHints(g).filter((h) => h.level === 'win' || h.source === 'scarletwoman');
+    expect(win.some((h) => h.level === 'win')).toBe(false);
+    const h = standingHints(g).find((x) => x.action === 'Cat becomes the Imp')!;
+    expect(h.level).toBe('rule');
+    g = applyEffects(g, h.effects!);
+    expect(seat(g, 'Cat').character).toBe('imp');
+  });
+  it('keeps "good wins" with fewer than 5 alive or a poisoned SW', () => {
+    let g = toDay(game('tb', [['Ana', 'imp'], ['Ben', 'empath'], ['Cat', 'scarletwoman'], ['Dan', 'chef'], ['Eve', 'monk', { dead: true }]]), 1);
+    g = execute(g, seat(g, 'Ana').id);
+    expect(standingHints(g).some((h) => h.level === 'win')).toBe(true);
+    let p = toDay(game('tb', BASE.map((s) => (s[1] === 'poisoner' ? ['Cat', 'scarletwoman', { reminders: [['poisoner', 'Poisoned']] }] : s)) as SeatSpec[]), 1);
+    p = execute(p, seat(p, 'Ana').id);
+    expect(standingHints(p).some((h) => h.level === 'win')).toBe(true);
+  });
+});
+
 describe('Mayor & Saint', () => {
   const M: SeatSpec[] = [['A', 'imp'], ['B', 'mayor'], ['C', 'poisoner', { dead: true }], ['D', 'chef'], ['E', 'monk', { dead: true }]];
   it('Mayor: warns at 3 alive, good wins at dusk with no execution', () => {
@@ -278,6 +306,9 @@ describe('Virgin', () => {
     expect(nominationHints(nominate(g3, seat(g3, 'A').id, seat(g3, 'B').id), seat(g3, 'A').id, seat(g3, 'B').id).filter((h) => h.source === 'virgin')).toEqual([]);
     // Virgin's execution counts for the Undertaker / Mayor
     expect(g3.deaths.at(-1)).toMatchObject({ seatId: seat(g3, 'D').id, cause: 'execution', by: 'virgin', phase: 'day', n: 1 });
+    expect(g3.executions).toEqual([{ day: 1, seatId: seat(g3, 'D').id, died: true, nominationId: undefined }]);
+    // A spent Virgin is not drunk
+    expect(makeCtx(g3, 'virgin', seat(g3, 'B')).h.isDrunkOrPoisoned(seat(g3, 'B'))).toBe(false);
   });
   it('the Drunk is not a Townsfolk; the Spy may register as one', () => {
     const g = toDay(game('tb', V), 1);

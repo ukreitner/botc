@@ -34,19 +34,36 @@ export function useSize<T extends HTMLElement>() {
 
 export function layout(n: number, w: number, h: number, big = false) {
   const labelH = 18;
-  let token = Math.min(big ? 110 : 96, w * 0.22, h * 0.2);
+  let token: number = Math.min(big ? 110 : 96, w * 0.22, h * 0.2);
   let rx = 0;
   let ry = 0;
   for (let i = 0; i < 3; i++) {
     rx = Math.max(10, w / 2 - token / 2 - 6);
     ry = Math.max(10, h / 2 - token / 2 - labelH - 4);
     const perim = 2 * Math.PI * Math.sqrt((rx * rx + ry * ry) / 2);
-    token = Math.min(big ? 110 : 96, w * 0.22, h * 0.2, (perim / Math.max(n, 1)) * (big ? 0.86 : 0.8));
+    token = Math.min(big ? 110 : 96, w * 0.22, h * 0.2, (perim / Math.max(n, 1)) * (big ? 0.8 : 0.74));
+  }
+  // Equal arc-length spacing around the ellipse (equal angles bunch seats
+  // up on the long sides of a tall phone screen).
+  const SAMPLES = 720;
+  const pts: { x: number; y: number; a: number; d: number }[] = [];
+  let total = 0;
+  for (let k = 0; k <= SAMPLES; k++) {
+    const a = -Math.PI / 2 + (k / SAMPLES) * Math.PI * 2;
+    const x = w / 2 + rx * Math.cos(a);
+    const y = h / 2 - labelH / 2 + ry * Math.sin(a);
+    if (k > 0) total += Math.hypot(x - pts[k - 1].x, y - pts[k - 1].y);
+    pts.push({ x, y, a, d: total });
   }
   const pos = Array.from({ length: n }, (_, i) => {
-    const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
-    return { x: w / 2 + rx * Math.cos(a), y: h / 2 - labelH / 2 + ry * Math.sin(a), a };
+    const target = (i / n) * total;
+    let k = 0;
+    while (k < SAMPLES && pts[k + 1].d < target) k++;
+    const p = pts[k];
+    // direction from the centre, used to fan reminders inward
+    return { x: p.x, y: p.y, a: Math.atan2(p.y - (h / 2 - labelH / 2), p.x - w / 2) };
   });
+  token = Math.min(token, (total / Math.max(n, 1)) * (big ? 0.8 : 0.74));
   return { token, pos, rx, ry };
 }
 
@@ -97,7 +114,8 @@ export function Grimoire({
                   const row = Math.floor(k / perRow);
                   const colIdx = k % perRow;
                   const cnt = Math.min(perRow, reminders.length - row * perRow);
-                  const dist = token / 2 + rem * 0.55 + row * rem * 0.95;
+                  // Leave room for the name plate when the reminders fan downward (top seats).
+                  const dist = token / 2 + rem * 0.55 + Math.max(0, -dy) * 18 + row * rem * 0.95;
                   const side = (colIdx - (cnt - 1) / 2) * rem * 1.02;
                   const x = p.x - dx * dist + -dy * side;
                   const y = p.y - dy * dist + dx * side;

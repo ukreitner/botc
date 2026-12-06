@@ -45,19 +45,17 @@ function aliveResidents(ctx: RuleCtx): number {
   return ctx.game.seats.filter((s) => !s.dead && !s.isTraveller).length;
 }
 
-/** The player who died by execution on `day` (Virgin kills count too), plus whether someone was executed but survived. */
+/** The player who died by execution on `day` (Virgin executions count too), plus whether someone was executed but survived. */
 function diedByExecution(ctx: RuleCtx, day: number): { seat: Seat | null; survived: Seat | null } {
-  const last = ctx.h.executedOn(day);
-  const rec = last ? [...ctx.game.executions].reverse().find((e) => e.day === day && e.seatId === last.id) : undefined;
-  if (last && rec?.died) return { seat: last, survived: null };
-  const death = [...ctx.game.deaths].reverse().find((d) => d.cause === 'execution' && d.phase === 'day' && d.n === day);
-  if (death) return { seat: ctx.h.seatById(death.seatId) ?? null, survived: null };
-  return { seat: null, survived: last && rec && !rec.died ? last : null };
+  const rec = [...ctx.game.executions].reverse().find((e) => e.day === day);
+  const s = rec ? ctx.h.seatById(rec.seatId) ?? null : null;
+  if (!rec || !s) return { seat: null, survived: null };
+  return rec.died ? { seat: s, survived: null } : { seat: null, survived: s };
 }
 
 /** Was anyone executed on `day` (whether or not they died)? */
 function anyExecution(ctx: RuleCtx, day: number): boolean {
-  return ctx.game.executions.some((e) => e.day === day) || ctx.game.deaths.some((d) => d.cause === 'execution' && d.phase === 'day' && d.n === day);
+  return ctx.game.executions.some((e) => e.day === day);
 }
 
 function inSeatOrder(ctx: RuleCtx, list: Seat[]): Seat[] {
@@ -200,11 +198,6 @@ function starPassHints(ctx: RuleCtx, imp: Seat): Hint[] {
     { level: 'rule', text: 'Star pass: choose an alive Minion to become the Imp, then wake them: YOU ARE + Imp. They do not kill tonight.' },
     ...minions.map<Hint>((m) => ({ level: 'info', source: m.character ?? undefined, text: `${who(ctx, m)} could become the Imp.`, effects: becomeDemon(ctx, m, 'imp', true), action: `${m.name} becomes the Imp` })),
   ];
-}
-
-function mayorHint(ctx: RuleCtx, victim: Seat): Hint[] {
-  if (victim.character !== 'mayor' || victim.dead || ctx.h.isDrunkOrPoisoned(victim)) return [];
-  return [{ level: 'info', source: 'mayor', text: `${victim.name} is the Mayor: you may have another player die instead (the Mayor is not told). If you do, remove ${victim.name}'s death and add the other.` }];
 }
 
 /** Night on which the Demon died "today" for the Scarlet Woman night step, with the dead Demon's seat. */
@@ -358,6 +351,14 @@ export const rules: AbilityRules[] = [
   },
   {
     id: 'mayor',
+    // Not a protection: the storyteller may redirect the death, so the kill stays proposed.
+    protects: (ctx, t, kind) => {
+      if ((kind !== 'demon' && kind !== 'night') || !ctx.seat || t.id !== ctx.seat.id || t.dead || isImpaired(ctx)) return null;
+      return {
+        reason: `${t.name} is the Mayor: you may have another player die instead (the Mayor is not told). If you do, remove ${t.name}'s death and add the other.`,
+        blocks: false,
+      };
+    },
     check: (ctx) => {
       const me = ctx.seat;
       if (!me || me.dead || ctx.game.phase.kind !== 'day' || isImpaired(ctx)) return [];
@@ -433,7 +434,7 @@ export const rules: AbilityRules[] = [
       ];
       const nom = ctx.h.seatById(nominatorId);
       if (!nom) return [{ level: 'info', text: 'Virgin nominated: ability spent.', effects: spend, action: 'Mark No Ability' }];
-      const execute: Effect[] = [...spend, { type: 'kill', seatId: nom.id, cause: 'execution', by: 'virgin' }];
+      const execute: Effect[] = [...spend, { type: 'execute', seatId: nom.id, by: 'virgin' }];
       if (isImpaired(ctx))
         return [{ level: 'warn', text: `${me.name} (Virgin) is drunk or poisoned: nothing happens, but the ability is spent.`, effects: spend, action: 'Mark No Ability' }];
       if (ctx.h.team(nom) === 'townsfolk')
@@ -571,6 +572,22 @@ export const rules: AbilityRules[] = [
         },
       ];
     },
+    modifyWin: (ctx, win) => {
+      const me = ctx.seat;
+      if (win.kind !== 'demonDead' || !me || me.dead || isImpaired(ctx)) return undefined;
+      const dead = [...ctx.game.deaths].reverse().map((d) => ctx.h.seatById(d.seatId)).find((s) => s && ctx.h.team(s) === 'demon');
+      if (!dead?.character) return undefined;
+      // Players alive just before the Demon died (Travellers don't count).
+      const alive = aliveResidents(ctx) + (dead.isTraveller ? 0 : 1);
+      if (alive < 5) return undefined;
+      const demon = dead.character;
+      return {
+        level: 'rule',
+        text: `The Demon died with ${alive} alive: ${me.name} (Scarlet Woman) becomes the ${ctx.h.charName(demon)} — the game goes on.`,
+        effects: becomeDemon(ctx, me, demon, ctx.game.phase.kind === 'night'),
+        action: `${me.name} becomes the ${ctx.h.charName(demon)}`,
+      };
+    },
     tips: ['Count living players before the Demon died; Travellers don’t count.', 'Players should not know the Demon changed — no announcement.'],
   },
 
@@ -608,7 +625,7 @@ export const rules: AbilityRules[] = [
             return [...out, ...prot, { level: 'info', text: `If ${me.name} should die anyway, apply the death and pass the star.`, effects: [{ type: 'kill', seatId: me.id, cause: 'demon', by: 'imp' }], action: `${me.name} dies` }];
           return [...out, ...starPassHints(ctx, me)];
         }
-        return [...out, ...proposeDeath(ctx, t, 'demon').hints, ...mayorHint(ctx, t)];
+        return [...out, ...proposeDeath(ctx, t, 'demon').hints];
       },
       cards: (ctx) => (ctx.seat && ctx.h.hasReminder(ctx.seat, 'scarletwoman', 'Is The Demon') ? [{ kind: 'youAre', characters: ['imp'] }] : []),
     },

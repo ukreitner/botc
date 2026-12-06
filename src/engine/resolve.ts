@@ -17,6 +17,12 @@ export interface StepOutcome {
   hints: Hint[];
   /** Why the step's normal effects are suppressed (Drunk/Lunatic...), if they are. */
   suppressed?: string;
+  /**
+   * Cards for players other than the step's holder (Siren convert, Widow's
+   * Know...). Pass them to confirmStep along with the holder's card(s) so
+   * they are recorded: confirmStep(g, step, choice, effects, [...mine, ...outcome.shownTo]).
+   */
+  shownTo: { seatId: string; card: import('./types').Card }[];
 }
 
 export function emptyChoice(): StepChoice {
@@ -24,7 +30,7 @@ export function emptyChoice(): StepChoice {
 }
 
 export function stepOutcome(game: Game, step: NightStep, choice: StepChoice): StepOutcome {
-  if (step.kind !== 'character' || !step.characterId) return { info: null, effects: [], hints: [] };
+  if (step.kind !== 'character' || !step.characterId) return { info: null, effects: [], hints: [], shownTo: [] };
   const seat = step.seatId ? game.seats.find((s) => s.id === step.seatId) ?? null : null;
   const ctx = makeCtx(game, step.characterId, seat);
   const a = step.action;
@@ -56,7 +62,11 @@ export function stepOutcome(game: Game, step: NightStep, choice: StepChoice): St
     effects = alt.effects;
     hints.unshift({ level: 'warn', text: suppressed }, ...alt.hints);
   }
-  return { info, effects, hints, suppressed };
+  if (step.via && seat) {
+    const lookup = makeLookup(game.script);
+    hints.unshift({ level: 'info', text: `${seat.name} is the ${lookup(step.via)?.name ?? step.via} with the ${lookup(step.characterId)?.name ?? step.characterId} ability.` });
+  }
+  return { info, effects, hints, suppressed, shownTo: suppressed ? [] : info?.shownTo ?? [] };
 }
 
 /** Apply a step: record the choice and shown cards, apply effects, mark done. */

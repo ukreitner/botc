@@ -5,7 +5,7 @@
 import type { Card, DeathCause, Seat, StepChoice } from '../../engine/types';
 import { OFFICIAL, jinxesAmong } from '../../engine/data';
 import type { AbilityRules, DayAction, Effect, Hint, RuleCtx } from '../types';
-import { aliveOnly, choosePlayers, protections } from '../common';
+import { aliveOnly, choosePlayers, demonNoKillKey, protections } from '../common';
 
 // ---------------------------------------------------------------------------
 // Local helpers
@@ -539,19 +539,11 @@ const toymaker: AbilityRules = {
   id: 'toymaker',
   firstNight: {
     info: (ctx) => {
-      const minions = ctx.h.minions();
       const demons = ctx.h.demons();
-      const bluffs = ctx.game.bluffs.filter((b): b is string => !!b);
       const small = townsfolkSeats(ctx).length < 7;
-      const cards: Card[] = [
-        { kind: 'thisIsTheDemon', players: demons.map((s) => s.id) },
-        { kind: 'theseAreYourMinions', players: minions.map((s) => s.id) },
-      ];
-      if (bluffs.length) cards.push({ kind: 'bluffs', characters: bluffs });
       return {
-        headline: small ? 'Run Minion info & Demon info now (Toymaker), even with fewer than 7 players' : 'Mark the Demon: Final Night: No Attack',
-        detail: `Demon: ${names(demons)}. Minions: ${names(minions)}.${bluffs.length ? ` Bluffs: ${bluffs.map((b) => ctx.h.charName(b)).join(', ')}.` : ''}`,
-        cards: small ? cards : undefined,
+        headline: `Mark ${demons.length ? andNames(demons) : 'the Demon'}: ${TOY}`,
+        detail: small ? 'Minion info & Demon info happen tonight even with fewer than 7 players (Toymaker).' : 'The Demon may choose not to attack, and must do so at least once.',
       };
     },
     resolve: (ctx) => ctx.h.demons().filter((d) => !ctx.h.hasReminder(d, 'toymaker', TOY)).map((d) => ({ type: 'reminder', seatId: d.id, source: 'toymaker', label: TOY }) as Effect),
@@ -572,9 +564,14 @@ const toymaker: AbilityRules = {
     },
     resolve: (ctx) => {
       const marked = ctx.h.withReminder('toymaker', TOY).filter((s) => !s.dead);
-      return marked.length && toymakerFinalNight(ctx) ? [{ type: 'removeReminder', source: 'toymaker', label: TOY }] : [];
+      // Owed no-attack night on a final night: the Demon doesn't wake, so no
+      // Demon kill tonight (proposeDeath respects demon:noKill).
+      return marked.length && toymakerFinalNight(ctx)
+        ? [{ type: 'removeReminder', source: 'toymaker', label: TOY }, { type: 'memory', key: demonNoKillKey(ctx.n), value: 'toymaker' }]
+        : [];
     },
   },
+  evilInfoWakes: () => true,
   evilInfo: (ctx) =>
     townsfolkSeats(ctx).length < 7 ? [{ level: 'rule', text: 'Toymaker: give Minion & Demon info anyway, even with fewer than 7 players.' }] : [],
   atDawn: (ctx) => {
@@ -814,7 +811,7 @@ const tor: AbilityRules = {
       };
     },
   },
-  evilInfo: () => [{ level: 'rule', text: 'Tor: skip this step — players do not know their characters.' }],
+  evilInfoWakes: () => 'Tor: players do not know their characters',
   tips: [
     'Deal the bag but hand out no tokens: keep every character in the grimoire.',
     'Players who die learn their character and alignment that night.',

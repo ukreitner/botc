@@ -10,7 +10,7 @@
 //     which the storyteller confirms with one tap, and
 //   * raise Hints at the moments that matter (nominations, executions,
 //     deaths, dawn, dusk) so nothing is forgotten.
-import type { Alignment, Card, Character, DeathCause, Game, Seat, StepChoice, Team } from '../engine/types';
+import type { Alignment, Card, Character, DeathCause, Game, Nomination, Seat, StepChoice, Team } from '../engine/types';
 
 export type HintLevel = 'info' | 'warn' | 'rule' | 'win';
 
@@ -38,7 +38,37 @@ export type Effect =
   | { type: 'memory'; key: string; value: unknown }
   | { type: 'win'; winner: Alignment; reason: string }
   | { type: 'log'; text: string; seats?: string[] }
-  | { type: 'addBluff'; character: string };
+  | { type: 'addBluff'; character: string }
+  /**
+   * Execute a player outside (or as the result of) a vote: records
+   * game.executions (so "was anyone executed today" rules see it) and kills
+   * them unless `dies === false` (Fool, Zombuul, Devil's Advocate...).
+   */
+  | {
+      type: 'execute';
+      seatId: string;
+      dies?: boolean;
+      by?: string;
+      nominationId?: string;
+      /** Replace today's execution of this seat (Scapegoat): its execution & death records are removed and it is revived. */
+      insteadOf?: string;
+    }
+  /** Override a nomination's tally (Bureaucrat, Thief, Legion, Voudon). null = back to the raw vote count. */
+  | { type: 'setVoteCount'; nominationId: string; count: number | null }
+  /** Swap two players' seats (Matron). Seat order drives neighbours. */
+  | { type: 'swapSeats'; a: string; b: string };
+
+/** What a protection hook may return besides a plain reason string. */
+export interface ProtectResult {
+  reason: string;
+  /** Effects applied if the storyteller accepts the protection (Fool: No Ability). */
+  effects?: Effect[];
+  /**
+   * false = a note only: the death still happens unless the storyteller
+   * changes it (Mayor's redirect). Default true.
+   */
+  blocks?: boolean;
+}
 
 export interface ChooseSpec {
   /** Number of players to pick (max). 0 = none. */
@@ -55,6 +85,13 @@ export interface ChooseSpec {
   prompt?: string;
   /** Offer a yes/no toggle (e.g. "Does the Gambler/Slayer use it?") */
   yesNo?: { prompt: string; yes?: string; no?: string };
+  /** Offer a free-text field, stored in `choice.note` (Mezepheles word, Yaggababble phrase, Amnesiac guess). */
+  text?: { prompt: string; placeholder?: string };
+  /**
+   * Dynamic maximum number of players, overriding `players` when present
+   * (Al-Hadikhia, Kazali...). Use `maxPlayers(ctx, spec)` from common.ts to read it.
+   */
+  maxPlayersFn?: (ctx: RuleCtx) => number;
 }
 
 /** A computed piece of information to give a player. */
@@ -69,6 +106,12 @@ export interface InfoResult {
   caveats?: Hint[];
   /** Effects to apply when the storyteller confirms this info (e.g. Washerwoman's Townsfolk/Wrong reminders). */
   effects?: Effect[];
+  /**
+   * Cards shown to players OTHER than the step's holder (Siren's convert,
+   * Widow's "Know" player, Harpy's target...). confirmStep records them so
+   * Widow/Smuggler-style replays and `h.shownTo` see them.
+   */
+  shownTo?: { seatId: string; card: Card }[];
 }
 
 export interface NightAction {
@@ -88,6 +131,11 @@ export interface NightAction {
   hints?: (ctx: RuleCtx, choice: StepChoice) => Hint[];
   /** Cards to offer as quick buttons (even without computing info). */
   cards?: (ctx: RuleCtx, choice: StepChoice) => Card[];
+  /**
+   * Demon steps only: keep the step when the Exorcist chose this Demon (the
+   * rule handles it itself — e.g. the Pukka's poisoned player still dies).
+   */
+  actsWhenExorcised?: boolean;
 }
 
 export interface SetupTask {
@@ -161,7 +209,7 @@ export interface AbilityRules {
    * else null. The engine asks every in-play character before proposing a
    * death, and shows the reasons as hints (the storyteller decides).
    */
-  protects?: (ctx: RuleCtx, target: Seat, kind: 'demon' | 'night' | 'execution' | 'day', by: string) => string | null;
+  protects?: (ctx: RuleCtx, target: Seat, kind: 'demon' | 'night' | 'execution' | 'day', by: string) => string | ProtectResult | null;
   /** How this character registers by default to info abilities (Spy/Recluse handled by helpers). */
   misregisters?: boolean;
   /**
@@ -179,8 +227,53 @@ export interface AbilityRules {
    * ctx.seat = the deluded seat; ctx.characterId = this (actual) character.
    */
   asPerceived?: (ctx: RuleCtx, perceived: string, choice: StepChoice) => { effects: Effect[]; hints: Hint[] };
+  /** Hints once a vote has been tallied (closeVote). ctx.seat = holder. */
+  onVoteClosed?: (ctx: RuleCtx, nomination: Nomination) => Hint[];
+  /**
+   * Change the votes needed to put a nominee on the block (Voudon: 1).
+   * `base` = the current threshold. Return undefined for no change.
+   */
+  voteThreshold?: (ctx: RuleCtx, nomination: Nomination, base: number) => number | undefined;
+  /**
+   * Override whether the first-night Minion info / Demon info step happens:
+   * `true` forces it (Toymaker below 7 players), a string skips it with that
+   * reason (Lil' Monsta, Kazali, Summoner, Poppy Grower...). undefined = no
+   * opinion. Skips win over forces.
+   */
+  evilInfoWakes?: (ctx: RuleCtx, step: 'minionInfo' | 'demonInfo') => true | string | undefined;
+  /**
+   * Abilities this seat holds besides its own character (Philosopher's
+   * chosen character, Cannibal's last executee, Pixie once it has the ability,
+   * Boffin's Demon, Alchemist's Minion, Apprentice...). The engine adds their
+   * night steps, day actions and trigger hooks for the seat (ctx.seat = this
+   * seat, ctx.characterId = the gained character).
+   */
+  actsAs?: (ctx: RuleCtx) => string[];
+  /**
+   * Abilities this character gives to OTHER seats (Boffin: the Demon has a
+   * good ability). Handled like actsAs on the receiving seat.
+   */
+  grants?: (ctx: RuleCtx) => { seatId: string; character: string }[];
+  /**
+   * The holder is marked dead but is really alive (Zombuul after its first
+   * "death"). Return the effects of truly dying, or null when not faking.
+   * proposeDeath uses it instead of saying "already dead".
+   */
+  fakeDeath?: (ctx: RuleCtx) => Effect[] | null;
+  /**
+   * Adjust the engine's generic win hint (no Demon alive / 2 players left).
+   * Return undefined = no change, null = suppress it, or a replacement hint.
+   * ctx.seat = holder. (Scarlet Woman, Zombuul, Mastermind, Lil' Monsta, Heretic, Mayor...)
+   */
+  modifyWin?: (ctx: RuleCtx, win: GenericWin) => Hint | null | undefined;
   /** Storyteller tips shown in the reference sheet and seat sheet. */
   tips?: string[];
+}
+
+export interface GenericWin {
+  kind: 'demonDead' | 'finalTwo';
+  winner: Alignment;
+  hint: Hint;
 }
 
 /** Everything a rule needs to look at. Built by the engine; pure & read-only. */
@@ -219,10 +312,18 @@ export interface Helpers {
   clockwise(a: Seat, b: Seat, opts?: { skip?: (s: Seat) => boolean }): Seat[]; // seats strictly between, clockwise from a to b
   isEvil(seat: Seat): boolean;
   isGood(seat: Seat): boolean;
-  /** True if the seat's ability is impaired: drunk/poisoned reminders, is the Drunk, etc. */
+  /**
+   * True if the seat is drunk or poisoned: drunk/poisoned reminders, is the
+   * Drunk, Minstrel's "Everyone Is Drunk"... A deluded seat (Lunatic,
+   * Marionette) only counts while running the character it *thinks* it is.
+   * Spent-ability markers ("No Ability" from its own character) do not count.
+   */
   isDrunkOrPoisoned(seat: Seat): boolean;
-  /** Reasons a seat is impaired (for caveat text). */
+  /** Reasons a seat is drunk/poisoned (for caveat text). */
   impairments(seat: Seat): string[];
+  /** Why the seat has lost its ability (Preacher, Angel/Hell's Librarian "No Ability"...), or null. */
+  lostAbility(seat: Seat): string | null;
+  hasLostAbility(seat: Seat): boolean;
   /** Could this seat register as something it isn't (Spy, Recluse, ...)? Returns a description or null. */
   misregistration(seat: Seat): string | null;
   /** True if a reminder (source/label, label case-insensitive) sits on the seat. */

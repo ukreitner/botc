@@ -63,14 +63,21 @@ describe('Alchemist', () => {
   it('setup gives a Minion ability; the Minion step really works', () => {
     let g = g0([['Ana', 'alchemist'], ['Ben', 'baron'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]);
     g = setupTask(g, 'alchemist', 'Ana', 'alchemist:minion', { characters: ['poisoner'] }).apply();
-    expect(seat(g, 'Ana').perceived).toBe('poisoner');
+    expect(seat(g, 'Ana').perceived).toBeFalsy(); // the Alchemist knows they are the Alchemist
     expect(labels(g, 'Ana')).toContain('Is The Alchemist');
     g = toNight(g, 1);
     expect(info(g, stepFor(g, 'alchemist'))?.cards?.[0]).toMatchObject({ kind: 'youAre', characters: ['poisoner'] });
     const st = stepFor(g, 'poisoner', 'Ana');
-    expect(st.perceivedOnly).toBe(true);
+    expect(st.perceivedOnly).toBeFalsy();
+    expect(st.via).toBe('alchemist');
+    expect(st.wakes).toBe(true);
     g = resolve(g, st, { targets: ids(g, 'Eve') });
     expect(seat(g, 'Eve').reminders).toContainEqual(expect.objectContaining({ source: 'poisoner', label: 'Poisoned' }));
+  });
+  it('a poisoned Alchemist-Poisoner poisons no one', () => {
+    let g = g0([['Ana', 'alchemist', { reminders: [['generic', 'Poisoned']] }], ['Ben', 'baron'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]);
+    g = toNight(setupTask(g, 'alchemist', 'Ana', 'alchemist:minion', { characters: ['poisoner'] }).apply(), 2);
+    expect(outcome(g, stepFor(g, 'poisoner', 'Ana'), { targets: ids(g, 'Eve') }).effects.some((e) => e.type === 'reminder' && e.label === 'Poisoned')).toBe(false);
   });
   it('flags Alchemist jinxes', () => {
     let g = g0([['Ana', 'alchemist'], ['Ben', 'baron'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]);
@@ -103,7 +110,18 @@ describe('Amnesiac', () => {
     g = setupTask(g, 'amnesiac', 'Ana', 'amnesiac:ability', { characters: ['empath'] }).apply();
     expect(labels(g, 'Ana')).toContain('?');
     g = toNight(g, 1);
-    expect(info(g, stepFor(g, 'amnesiac'))?.cards?.[0].number).toBe(1); // neighbours Eve (good) & Ben (evil)
+    expect(stepFor(g, 'amnesiac').wakes).not.toBe(true); // runs as the Empath step instead
+    const st = stepFor(g, 'empath', 'Ana');
+    expect(st.via).toBe('amnesiac');
+    expect(info(g, st)?.cards?.[0].number).toBe(1); // neighbours Eve (good) & Ben (evil)
+  });
+  it('a free-text ability keeps the Amnesiac’s own step', () => {
+    let g = g0([['Ana', 'amnesiac'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]);
+    const t = setupTask(g, 'amnesiac', 'Ana', 'amnesiac:ability', { note: 'Learn a number' });
+    expect(t.task.choose.text?.prompt).toBeTruthy();
+    g = toNight(t.apply(), 1);
+    expect(stepFor(g, 'amnesiac').wakes).toBe(true);
+    expect(info(g, stepFor(g, 'amnesiac'))?.headline).toMatch(/Learn a number/);
   });
   it('day guess: spot on', () => {
     let g = g0([['Ana', 'amnesiac'], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]);
@@ -198,6 +216,8 @@ describe('Cannibal', () => {
     expect(labels(g, 'Ana')).not.toContain('Poisoned');
     expect(labels(g, 'Ben')).not.toContain('Lunch');
     expect(labels(g, 'Dan')).toContain('Lunch');
+    const butler = stepFor(toNight(g, 3), 'butler', 'Ana');
+    expect(butler.via).toBe('cannibal');
     expect(hs.some((x) => /Tell Ana they have the Butler/.test(x.text))).toBe(true);
   });
 });
@@ -339,6 +359,10 @@ describe('Lycanthrope', () => {
     const o = outcome(g, stepFor(g, 'lycanthrope'), { targets: ids(g, 'Eve') });
     expect(o.effects).toContainEqual(expect.objectContaining({ type: 'kill', seatId: seat(g, 'Eve').id }));
     expect(o.effects).toContainEqual({ type: 'memory', key: 'demon:noKill:night2', value: 'lycanthrope' });
+    const g2 = resolve(g, stepFor(g, 'lycanthrope'), { targets: ids(g, 'Eve') });
+    const imp = outcome(g2, stepFor(g2, 'imp'), { targets: ids(g2, 'Dan') });
+    expect(imp.effects.some((e) => e.type === 'kill')).toBe(false);
+    expect(imp.hints.some((h) => /Lycanthrope/.test(h.text))).toBe(true);
   });
   it('Faux Paw and evil players: nothing happens', () => {
     const g = toNight(g0(base), 2);
@@ -393,6 +417,9 @@ describe('Pixie', () => {
     const h = deathHints(g, seat(g, 'Dan').id, 'execution').find((x) => x.source === 'pixie')!;
     g = applyEffects(g, h.effects!);
     expect(labels(g, 'Ana')).toContain('Has Ability');
+    const gained = stepFor(toNight(g, 2), 'monk', 'Ana');
+    expect(gained.via).toBe('pixie');
+    expect(gained.wakes).toBe(true);
   });
 });
 
@@ -403,6 +430,11 @@ describe('Preacher', () => {
     g = resolve(g, stepFor(g, 'preacher'), { targets: ids(g, 'Ben') });
     expect(labels(g, 'Ben')).toContain('No Ability');
     expect(outcome(g, stepFor(g, 'preacher'), { targets: ids(g, 'Dan') }).effects).toEqual([]);
+    expect(stepFor(toNight(g, 2), 'poisoner').wakes).toMatch(/No ability/);
+  });
+  it('spent "No Ability" markers are not drunkenness', () => {
+    const g = g0([['Ana', 'nightwatchman', { reminders: [['nightwatchman', 'No Ability']] }], ['Ben', 'poisoner'], ['Cat', 'imp'], ['Dan', 'monk'], ['Eve', 'empath']]);
+    expect(ctxOf(g, 'nightwatchman', 'Ana').h.isDrunkOrPoisoned(seat(g, 'Ana'))).toBe(false);
   });
 });
 
@@ -417,6 +449,7 @@ describe('Princess', () => {
     expect(st.wakes).toBe(true);
     g = resolve(g, st);
     expect(labels(g, 'Cat')).toContain("Doesn't Kill");
+    expect(outcome(g, stepFor(g, 'imp'), { targets: ids(g, 'Eve') }).effects.some((e) => e.type === 'kill')).toBe(false);
     g = dawn(g);
     expect(labels(g, 'Cat')).not.toContain("Doesn't Kill");
   });

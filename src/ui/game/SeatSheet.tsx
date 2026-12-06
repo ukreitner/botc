@@ -7,13 +7,12 @@ import { defaultAlignment, jinxesAmong, makeLookup } from '../../engine/data';
 import { addReminder, kill, removeReminder, revive, setCharacter, update, log } from '../../engine/game';
 import { commit, useApp } from '../../store';
 import { rulesFor } from '../../rules/registry';
-import { makeCtx } from '../../rules/ctx';
 import { CharArt, HintView, ReminderToken, Sheet, Token, toast } from '../kit';
 import { CharacterPickerSheet } from './pickers';
 import { ActionRunner, type RunnableAction } from './ActionRunner';
 import { perceivedPool } from '../setupHelpers';
 import { useGameUI } from '../gameUi';
-import { deathHints } from '../../engine/hints';
+import { dayActionAvailable, dayActionOutcome, dayActionsFor, deathHints } from '../../engine/hints';
 import { applyEffects } from '../../engine/game';
 import { buzz } from '../feedback';
 
@@ -60,16 +59,7 @@ function SeatBody({ game, seat, onClose }: { game: Game; seat: Seat; onClose: ()
     void g;
   };
 
-  const dayActions = (rules?.day ?? []).map((a) => {
-    const ctx = makeCtx(game, seat.character!, seat);
-    let avail: true | string = true;
-    try {
-      avail = a.available?.(ctx) ?? true;
-    } catch {
-      avail = true;
-    }
-    return { a, avail, ctx };
-  });
+  const dayActions = dayActionsFor(game, seat).map((entry) => ({ entry, avail: dayActionAvailable(game, seat, entry) }));
 
   const hints = useMemo(() => {
     if (!seat.dead) return [];
@@ -179,23 +169,24 @@ function SeatBody({ game, seat, onClose }: { game: Game; seat: Seat; onClose: ()
 
       {dayActions.length > 0 && (
         <div className="col" style={{ gap: 6, marginBottom: 14 }}>
-          {dayActions.map(({ a, avail, ctx }) => (
+          {dayActions.map(({ entry, avail }) => (
             <button
-              key={a.id}
+              key={entry.characterId + entry.action.id}
               className="btn block"
               disabled={avail !== true}
               onClick={() =>
                 setAction({
-                  title: a.label,
-                  characterId: seat.character!,
+                  title: entry.action.label + (entry.via ? ` (${lookup(entry.characterId)?.name})` : ''),
+                  characterId: entry.characterId,
                   seat,
-                  choose: a.choose,
-                  resolve: (ch) => a.resolve(ctx, ch),
-                  hints: a.hints ? (ch) => a.hints!(ctx, ch) : undefined,
+                  choose: entry.action.choose,
+                  resolve: (ch) => dayActionOutcome(game, seat, entry, ch).effects,
+                  hints: (ch) => dayActionOutcome(game, seat, entry, ch).hints,
                 })
               }
             >
-              <Zap size={16} /> {a.label}
+              <Zap size={16} /> {entry.action.label}
+              {entry.suppressed && <span className="tag warn">thinks</span>}
               {avail !== true && <span className="tiny faint">· {avail}</span>}
             </button>
           ))}

@@ -80,15 +80,39 @@ export function weightedTally(ctx: RuleCtx, n: Nomination): { tally: number; not
   return { tally, notes };
 }
 
-function weightedVoteHints(ctx: RuleCtx): Hint[] {
-  const out: Hint[] = [];
-  for (const n of nomsToday(ctx, { closed: true, exile: false })) {
-    if (n.voteCount !== undefined) continue;
-    const { tally, notes } = weightedTally(ctx, n);
-    if (tally !== n.votes.length)
-      out.push({ level: 'warn', text: `${ctx.h.name(n.nominee)}'s tally should be ${tally}, not ${n.votes.length} (${notes.join(', ')}). Correct the vote count.` });
+/**
+ * The correct tally for a closed (non-exile) vote: Bureaucrat ×3, Thief −1
+ * and, while a sober Voudon lives, only the Voudon and dead players count.
+ * Every holder offers the same hint (deduped by text).
+ */
+function tallyHints(ctx: RuleCtx, n: Nomination): Hint[] {
+  if (n.exile || !n.closed) return [];
+  const v = voudonActive(ctx);
+  let tally = 0;
+  const notes: string[] = [];
+  const invalid: Seat[] = [];
+  for (const id of n.votes) {
+    const s = ctx.h.seatById(id);
+    if (!s) continue;
+    if (v && !s.dead && s.id !== v.id) {
+      invalid.push(s);
+      continue;
+    }
+    const w = voteWeight(ctx, s);
+    tally += w;
+    if (w !== 1) notes.push(`${s.name} ${w > 0 ? '×' + w : w === -1 ? '−1' : '×' + w}`);
   }
-  return out;
+  if (invalid.length) notes.push(`${invalid.map((s) => s.name).join(', ')} cannot vote (Voudon)`);
+  const current = n.voteCount ?? n.votes.length;
+  if (tally === current) return [];
+  return [
+    {
+      level: 'warn',
+      text: `${ctx.h.name(n.nominee)}'s tally should be ${tally}, not ${current} (${notes.join(', ')}).`,
+      effects: [{ type: 'setVoteCount', nominationId: n.id, count: tally }],
+      action: `Set tally to ${tally}`,
+    },
+  ];
 }
 
 function voteMarkNomination(ctx: RuleCtx, label: string, says: (name: string) => string): Hint[] {
@@ -125,6 +149,10 @@ function voteMarkDeath(label: string) {
 // --- Voudon ---------------------------------------------------------------
 
 const voudonActive = (ctx: RuleCtx): Seat | undefined => ctx.h.holders('voudon').find((s) => !s.dead && !ctx.h.isDrunkOrPoisoned(s));
+
+// --- Apprentice -----------------------------------------------------------
+
+const apprenticeKey = (seatId: string) => `apprentice:ability:${seatId}`;
 
 // --- Bone Collector -------------------------------------------------------
 
@@ -199,7 +227,7 @@ const judge: DayAction = {
     ];
     if (isImpaired(ctx)) return spent;
     const nominee = ctx.h.seatById(n.nominee);
-    if (c.yes) return [...spent, { type: 'kill', seatId: n.nominee, cause: 'execution', by: 'judge' }, { type: 'log', text: `Judge: ${nominee?.name} is executed regardless of the vote`, seats: [n.nominee] }];
+    if (c.yes) return [...spent, { type: 'log', text: `Judge: ${nominee?.name} is executed regardless of the vote`, seats: [n.nominee] }, { type: 'execute', seatId: n.nominee, by: 'judge', nominationId: n.id }];
     return [...spent, { type: 'memory', key: `judge:failed:${n.id}`, value: true }, { type: 'log', text: `Judge: the execution of ${nominee?.name} fails`, seats: [n.nominee] }];
   },
   hints: (ctx, c) => {
@@ -226,11 +254,10 @@ const matron: DayAction = {
     const k = usedKey(ctx, 'swaps', true);
     return [
       { type: 'memory', key: k, value: (ctx.h.mem<number>(k) ?? 0) + 1 },
-      { type: 'log', text: `Matron: ${ctx.h.name(c.targets[0])} and ${ctx.h.name(c.targets[1])} swap seats`, seats: c.targets },
+      { type: 'swapSeats', a: c.targets[0], b: c.targets[1] },
     ];
   },
-  hints: (ctx, c) =>
-    c.targets.length === 2 ? [{ level: 'rule', text: `Swap ${ctx.h.name(c.targets[0])} and ${ctx.h.name(c.targets[1])} in the grimoire too (seat order drives neighbours).` }] : [],
+  hints: (_ctx, c) => (c.targets.length === 2 ? [{ level: 'info', text: 'The two players physically swap seats.' }] : []),
 };
 
 const gangster: DayAction = {
@@ -306,7 +333,7 @@ export const rules: AbilityRules[] = [
     expires: { '3 Votes': 'dusk' },
     onNominate: (ctx) => voteMarkNomination(ctx, '3 Votes', (n) => `${n}'s vote counts as 3 votes (Bureaucrat).`),
     onDeath: voteMarkDeath('3 Votes'),
-    check: (ctx) => weightedVoteHints(ctx),
+    onVoteClosed: tallyHints,
     tips: ['The 3 votes are lost at once if the Bureaucrat dies (including by exile).'],
   },
   {
@@ -326,10 +353,11 @@ export const rules: AbilityRules[] = [
         {
           level: 'rule',
           text: `${ex.name} is ${ex.alignment} like the Scapegoat: you may execute ${me.name} instead (it still counts as today's execution).`,
+          // insteadOf removes the original execution (and death) record, so
+          // "who was executed today" (Undertaker, Cannibal, Butcher...) sees only the Scapegoat.
           effects: [
-            { type: 'revive', seatId: ex.id },
-            { type: 'kill', seatId: me.id, cause: 'execution', by: 'scapegoat' },
             { type: 'log', text: `${me.name} (Scapegoat) is executed instead of ${ex.name}`, seats: [me.id, ex.id] },
+            { type: 'execute', seatId: me.id, by: 'scapegoat', insteadOf: ex.id },
           ],
           action: `Execute ${me.name} instead`,
         },
@@ -345,7 +373,7 @@ export const rules: AbilityRules[] = [
     expires: { 'Negative Vote': 'dusk' },
     onNominate: (ctx) => voteMarkNomination(ctx, 'Negative Vote', (n) => `${n}'s vote counts negatively (Thief): subtract it.`),
     onDeath: voteMarkDeath('Negative Vote'),
-    check: (ctx) => weightedVoteHints(ctx),
+    onVoteClosed: tallyHints,
     tips: ['The negative vote ends at once if the Thief dies. Exile votes are never affected.'],
   },
 
@@ -364,17 +392,14 @@ export const rules: AbilityRules[] = [
         if (!ch || !ctx.seat) return null;
         return {
           headline: `Show YOU ARE + ${ctx.h.charName(ch)}`,
-          detail: `${ctx.seat.name} has the ${ctx.h.charName(ch)} ability from now on (including tonight), but is still the Apprentice — a Traveller, exiled not executed.`,
+          detail: `${ctx.seat.name} has the ${ctx.h.charName(ch)} ability from now on (including tonight), but is still the Apprentice — a Traveller, exiled not executed. The ${ctx.h.charName(ch)} step appears for them in the night order.`,
           cards: [{ kind: 'youAre', characters: [ch], players: [ctx.seat.id] }],
         };
       },
       resolve: (ctx, c) => {
         const ch = c.characters[0];
         if (!ch || !ctx.seat) return [];
-        return [
-          { type: 'setCharacter', seatId: ctx.seat.id, character: ch, keepAlignment: true },
-          { type: 'reminder', seatId: ctx.seat.id, source: 'apprentice', label: 'Is The Apprentice' },
-        ];
+        return [{ type: 'memory', key: apprenticeKey(ctx.seat.id), value: ch }];
       },
       hints: (ctx, c) => {
         const ch = c.characters[0];
@@ -387,6 +412,10 @@ export const rules: AbilityRules[] = [
         out.push({ level: 'info', text: 'Detection abilities still see the Apprentice (a Traveller), not the gained character.' });
         return out;
       },
+    },
+    actsAs: (ctx) => {
+      const ch = ctx.seat ? ctx.h.mem<string>(apprenticeKey(ctx.seat.id)) : undefined;
+      return ch ? [ch] : [];
     },
     tips: ['Only abilities of characters on the script may be given. Run the gained ability from tonight on.'],
   },
@@ -425,23 +454,14 @@ export const rules: AbilityRules[] = [
       if (!v || !ctx.seat || v.id !== ctx.seat.id) return [];
       return [{ level: 'rule', text: `Voudon: only ${v.name} and dead players may vote (no vote token needed). No 50% majority: the highest tally of 1+ goes on the block.` }];
     },
-    check: (ctx) => {
+    voteThreshold: (ctx, n) => {
       const v = voudonActive(ctx);
-      if (!v || !ctx.seat || v.id !== ctx.seat.id || today(ctx) === null) return [];
-      const out: Hint[] = [];
-      let best: { id: string; votes: number } | null = null;
-      let tie = false;
-      for (const n of nomsToday(ctx, { closed: true, exile: false })) {
-        const invalid = n.votes.map((id) => ctx.h.seatById(id)).filter((s): s is Seat => !!s && !s.dead && s.id !== v.id);
-        if (invalid.length) out.push({ level: 'warn', text: `Voudon: ${invalid.map((s) => s.name).join(', ')} cannot vote — remove from ${ctx.h.name(n.nominee)}'s tally.` });
-        const votes = n.voteCount ?? n.votes.length - invalid.length;
-        if (!best || votes > best.votes) {
-          best = { id: n.nominee, votes };
-          tie = false;
-        } else if (votes === best.votes) tie = true;
-      }
-      if (best && best.votes >= 1 && !tie) out.push({ level: 'info', text: `Voudon: ${ctx.h.name(best.id)} is about to die with ${best.votes} vote${best.votes === 1 ? '' : 's'} (no majority needed).` });
-      return out;
+      return v && ctx.seat && v.id === ctx.seat.id && !n.exile ? 1 : undefined;
+    },
+    onVoteClosed: (ctx, n) => {
+      const v = voudonActive(ctx);
+      if (!v || !ctx.seat || v.id !== ctx.seat.id) return [];
+      return tallyHints(ctx, n);
     },
     tips: ['Living players other than the Voudon cannot vote. A single vote can execute. Exiles still use normal voting.'],
   },
@@ -474,7 +494,7 @@ export const rules: AbilityRules[] = [
         const t = target(ctx, c);
         if (!t) return [];
         if (isImpaired(ctx)) return [impairedNote(ctx, 'nobody regains an ability, but the ability is spent.')];
-        return [{ level: 'rule', text: `${t.name} (${ctx.h.charName(t.character)}) has their ability until dusk — wake them at their step later tonight if it acts (they are not told why).` }];
+        return [{ level: 'rule', text: `${t.name} (${ctx.h.charName(t.character)}) has their ability until dusk — they wake at their step later tonight if it acts (they are not told why).` }];
       },
     },
     expires: { 'Has Ability': 'dusk' },

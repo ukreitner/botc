@@ -34,6 +34,8 @@ interface GameUI {
   card: ShowCardState | null;
   /** Seat whose night step is current (glows). */
   acting: string | null;
+  /** Hints raised when the last vote closed (Vizier, Organ Grinder, Bureaucrat...). */
+  afterVote: import('../rules/types').Hint[] | null;
   dockOpen: boolean;
   setPick: (p: PickState | null) => void;
   togglePick: (seatId: string) => string | null;
@@ -49,6 +51,7 @@ export const useGameUI = create<GameUI>((set, get) => ({
   seatSheet: null,
   card: null,
   acting: null,
+  afterVote: null,
   dockOpen: true,
   setPick: (pick) => set({ pick }),
   togglePick: (seatId) => {

@@ -3,26 +3,14 @@
 import type { Seat, StepChoice } from '../../engine/types';
 import { baseDistribution } from '../../engine/setup';
 import { townCount } from '../../engine/night';
-import type { AbilityRules, ChooseSpec, Effect, Hint, RuleCtx } from '../types';
+import type { AbilityRules, Effect, Hint, RuleCtx } from '../types';
 import { allOf, aliveOnly, choosePlayers, isImpaired, notSelf, proposeDeath, protections, target } from '../common';
 
-type Filter = NonNullable<ChooseSpec['playerFilter']>;
 
 // ---------------------------------------------------------------------------
 // Local helpers
 
 const names = (seats: Seat[]) => seats.map((s) => s.name).join(' & ');
-
-/** Limits a multi-pick to a number computed from the game (ChooseSpec counts are static). */
-function capped(max: (ctx: RuleCtx) => number, what: string, base?: Filter): Filter {
-  return (ctx, seat, picked) => {
-    const r = base?.(ctx, seat, picked);
-    if (r) return r;
-    const m = max(ctx);
-    if (!picked.some((p) => p.id === seat.id) && picked.length >= m) return m === 0 ? `No ${what}` : `Only ${m} ${what}`;
-    return null;
-  };
-}
 
 /** Combine several proposeDeath results. */
 function deaths(ctx: RuleCtx, victims: (Seat | undefined)[], kind: 'demon' | 'night' = 'demon'): { effects: Effect[]; hints: Hint[] } {
@@ -240,7 +228,8 @@ export const rules: AbilityRules[] = [
         characters: 3,
         characterPool: (ctx) => minionsInScript(ctx).filter((id) => !ctx.h.inPlay(id)),
         prompt: 'Which players does the Kazali make Minions? Pick the players, then their Minions in the same order.',
-        playerFilter: capped(minionCount, 'Minions at this player count', allOf(notSelf, (_ctx, s) => (s.isTraveller ? 'Traveller' : null))),
+        maxPlayersFn: (ctx) => minionCount(ctx),
+        playerFilter: allOf(notSelf, (_ctx, s) => (s.isTraveller ? 'Traveller' : null)),
       },
       info: (ctx, c) => {
         if (!c.targets.length || !c.characters.length) return null;
@@ -310,15 +299,26 @@ export const rules: AbilityRules[] = [
       const day = todayNumber(ctx);
       if (day === null || !ctx.h.holders('legion').some((s) => !s.dead)) return [];
       const out: Hint[] = [];
-      for (const n of ctx.game.nominations.filter((x) => x.day === day && x.closed && !x.exile)) {
-        const voters = n.votes.map((id) => ctx.h.seatById(id)).filter((s): s is Seat => !!s);
-        if (voters.length && voters.every((s) => ctx.h.isEvil(s)) && (n.voteCount ?? n.votes.length) !== 0)
-          out.push({ level: 'rule', text: `Only evil players voted for ${ctx.h.name(n.nominee)}: declare the tally is 0 (Legion). A later nominee with fewer votes can still go on the block.` });
-      }
       const goodAlive = ctx.h.alive().filter((s) => !s.isTraveller && ctx.h.isGood(s));
       if (goodAlive.length === 1)
         out.push({ level: 'win', text: 'Only one good player is alive: you may declare that evil wins (Legion).', effects: [{ type: 'win', winner: 'evil', reason: 'Only one good player remains (Legion)' }], action: 'Evil wins' });
       return out;
+    },
+    onVoteClosed: (ctx, n) => {
+      if (n.exile || !ctx.h.holders('legion').some((s) => !s.dead)) return [];
+      // One hint for all Legion seats: only the first alive Legion answers.
+      const lead = ctx.h.holders('legion').find((s) => !s.dead);
+      if (ctx.seat && lead && lead.id !== ctx.seat.id) return [];
+      const voters = n.votes.map((id) => ctx.h.seatById(id)).filter((s): s is Seat => !!s);
+      if (!voters.length || !voters.every((s) => ctx.h.isEvil(s)) || (n.voteCount ?? n.votes.length) === 0) return [];
+      return [
+        {
+          level: 'rule',
+          text: `Only evil players voted for ${ctx.h.name(n.nominee)}: declare the tally is 0 (Legion). A later nominee with fewer votes can still go on the block.`,
+          effects: [{ type: 'setVoteCount', nominationId: n.id, count: 0 }],
+          action: 'Tally is 0',
+        },
+      ];
     },
     evilInfo: (_ctx, step) =>
       step === 'demonInfo'
@@ -454,6 +454,7 @@ export const rules: AbilityRules[] = [
       step === 'minionInfo'
         ? [{ level: 'info', text: "Lil' Monsta: there is no Demon player — the Minions learn each other, not THIS IS THE DEMON. They pick the babysitter at Lil' Monsta's step." }]
         : [{ level: 'info', text: "Lil' Monsta: no Demon player to wake — skip Demon info (you may show the bluffs to the Minions)." }],
+    evilInfoWakes: (ctx, step) => (step === 'demonInfo' && !ctx.h.demons().length ? "Lil' Monsta: no Demon player — skip Demon info" : undefined),
     tips: [
       "The babysitter 'is the Demon' (registers as the Demon) but keeps their own character and alignment. If they die, Lil' Monsta dies: good wins.",
       "If the babysitter is drunk or poisoned, Lil' Monsta's kill doesn't happen.",
@@ -663,6 +664,7 @@ export const rules: AbilityRules[] = [
   {
     id: 'yaggababble',
     firstNight: {
+      choose: { text: { prompt: 'What is the secret phrase?', placeholder: 'e.g. “I am not the Demon”' } },
       info: (ctx) => {
         const phrase = ctx.seat ? ctx.h.mem<string>(`yaggababble:phrase:${ctx.seat.id}`) : undefined;
         return {
@@ -678,7 +680,8 @@ export const rules: AbilityRules[] = [
         players: 15,
         minPlayers: 0,
         prompt: 'Who dies? (up to one per time the phrase was said)',
-        playerFilter: capped((ctx) => timesSaid(ctx, ctx.n - 1), 'deaths (times the phrase was said)', aliveOnly),
+        maxPlayersFn: (ctx) => timesSaid(ctx, ctx.n - 1),
+        playerFilter: aliveOnly,
       },
       info: (ctx) => {
         const k = timesSaid(ctx, ctx.n - 1);
@@ -688,6 +691,8 @@ export const rules: AbilityRules[] = [
       hints: (ctx, c) => {
         if (!c.targets.length) return [];
         if (isImpaired(ctx)) return [impairedNote(ctx, 'nobody dies (what matters is now, not when the phrase was said).')];
+        const k = timesSaid(ctx, ctx.n - 1);
+        if (c.targets.length > k) return [{ level: 'warn', text: `Only ${k} death${k === 1 ? '' : 's'}: the phrase was said ${k} time${k === 1 ? '' : 's'}.` }];
         return deaths(ctx, c.targets.map((id) => ctx.h.seatById(id))).hints;
       },
     },

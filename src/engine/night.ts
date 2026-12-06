@@ -5,6 +5,8 @@ import type { Character, Game, Seat } from './types';
 import { rulesFor } from '../rules/registry';
 import { makeCtx } from '../rules/ctx';
 import type { NightAction } from '../rules/types';
+import { exorcisedKey } from '../rules/common';
+import { gainedAbilities, rulesHolders } from './game';
 
 export type StepKind = 'dusk' | 'minionInfo' | 'demonInfo' | 'dawn' | 'character';
 
@@ -17,6 +19,8 @@ export interface NightStep {
   seatId?: string;
   /** True when the seat only believes it holds this character (Drunk, Lunatic, Marionette). */
   perceivedOnly?: boolean;
+  /** Set when this is an ability the seat gained (actsAs): the seat's own character id (Philosopher, Cannibal...). */
+  via?: string;
   order: number;
   reminder: string;
   guide?: GuideEntry;
@@ -26,6 +30,13 @@ export interface NightStep {
 }
 
 const MARKER_IDS = new Set(['DUSK', 'MINION_INFO', 'DEMON_INFO', 'DAWN']);
+
+/** Reminders that let a dead player keep acting (Vigormortis Minions, Bone Collector). */
+const KEEPS_ABILITY_WHEN_DEAD = new Set(['vigormortis', 'bonecollector']);
+
+export function hasAbilityWhileDead(seat: Seat): boolean {
+  return seat.reminders.some((r) => KEEPS_ABILITY_WHEN_DEAD.has(r.source) && /^has ability$/i.test(r.label));
+}
 
 /** Non-traveller player count — drives the 7+ player Minion/Demon info rule. */
 export function townCount(game: Game): number {
@@ -78,13 +89,30 @@ export function buildNight(game: Game, n?: number): NightStep[] {
     const big = townCount(game) >= 7;
     const why = big ? true : 'Fewer than 7 players — skip Minion & Demon info';
     const evilSeats = game.seats.some((s) => lookup(s.character ?? '')?.team === 'minion');
+    const hook = (step: 'minionInfo' | 'demonInfo', base: true | string): true | string => {
+      let forced = false;
+      let skip: string | null = null;
+      for (const h of rulesHolders(game)) {
+        if (!h.rules.evilInfoWakes) continue;
+        try {
+          const r = h.rules.evilInfoWakes(makeCtx(game, h.cid, h.seat), step);
+          if (r === true) forced = true;
+          else if (typeof r === 'string' && !skip) skip = r;
+        } catch (e) {
+          console.error(`evilInfoWakes error in ${h.cid}`, e);
+        }
+      }
+      if (skip) return skip;
+      if (forced && base === why && !big) return true;
+      return base;
+    };
     steps.push({
       id: 'MINION_INFO',
       kind: 'minionInfo',
       order: pos('MINION_INFO'),
       reminder: 'Wake all Minions. Show them THIS IS THE DEMON and point to the Demon.',
       guide: guideFor('MINION_INFO'),
-      wakes: why === true && !evilSeats ? 'No Minions in play' : why,
+      wakes: hook('minionInfo', !evilSeats ? 'No Minions in play' : why),
     });
     steps.push({
       id: 'DEMON_INFO',
@@ -92,21 +120,33 @@ export function buildNight(game: Game, n?: number): NightStep[] {
       order: pos('DEMON_INFO'),
       reminder: 'Wake the Demon. Show THESE ARE YOUR MINIONS and point to them, then show THESE CHARACTERS ARE NOT IN PLAY with 3 bluffs.',
       guide: guideFor('DEMON_INFO'),
-      wakes: why,
+      wakes: hook('demonInfo', why),
     });
   }
   steps.push({ id: 'DAWN', kind: 'dawn', order: pos('DAWN') || 999, reminder: '', guide: guideFor('DAWN'), wakes: true });
 
-  const add = (c: Character, seat: Seat | null, perceivedOnly: boolean) => {
-    const order = pos(c.id);
+  const add = (c: Character, seat: Seat | null, opts: { perceivedOnly?: boolean; via?: string; orderOf?: string } = {}) => {
+    let order = pos(c.id);
     if (!order) return;
+    // A deluded seat acts at its REAL character's place when that has one
+    // (the Lunatic acts as "the Demon" at the Lunatic's slot).
+    if (opts.orderOf) {
+      const own = pos(opts.orderOf);
+      if (own) order = own + 0.001;
+    }
     const rules = rulesFor(c.id);
     const action = first ? rules?.firstNight : rules?.otherNight;
     const reminder = first ? c.firstNightReminder : c.otherNightReminder;
     if (!action && !reminder) return;
     const ctx = makeCtx(game, c.id, seat);
     let wakes: true | string = true;
-    if (seat?.dead && !rules?.worksWhenDead) wakes = 'Dead';
+    if (seat?.dead && !rules?.worksWhenDead && !hasAbilityWhileDead(seat)) wakes = 'Dead';
+    if (wakes === true && seat && !opts.perceivedOnly) {
+      const lost = ctx.h.lostAbility(seat);
+      if (lost) wakes = `No ability (${lost})`;
+    }
+    if (wakes === true && seat && !opts.perceivedOnly && c.team === 'demon' && !action?.actsWhenExorcised && game.memory[exorcisedKey(night)] === seat.id)
+      wakes = 'Exorcised — does not wake tonight';
     if (wakes === true && action?.wake) {
       try {
         wakes = action.wake(ctx);
@@ -114,12 +154,15 @@ export function buildNight(game: Game, n?: number): NightStep[] {
         wakes = true;
       }
     }
+    const id = `${c.id}:${seat?.id ?? 'global'}`;
+    if (steps.some((st) => st.id === id)) return;
     steps.push({
-      id: `${c.id}:${seat?.id ?? 'global'}`,
+      id,
       kind: 'character',
       characterId: c.id,
       seatId: seat?.id,
-      perceivedOnly,
+      perceivedOnly: opts.perceivedOnly || undefined,
+      via: opts.via,
       order,
       reminder,
       guide: guideFor(c.id),
@@ -132,14 +175,18 @@ export function buildNight(game: Game, n?: number): NightStep[] {
     const actual = seat.character ? lookup(seat.character) : undefined;
     const perceived = seat.perceived ? lookup(seat.perceived) : undefined;
     if (perceived && perceived.id !== actual?.id) {
-      add(perceived, seat, true);
+      add(perceived, seat, { perceivedOnly: true, orderOf: actual?.id });
       // The real character may still have its own step (e.g. Lunatic, Marionette don't; Drunk doesn't).
-      if (actual && rulesFor(actual.id)?.[first ? 'firstNight' : 'otherNight']) add(actual, seat, false);
-    } else if (actual) add(actual, seat, false);
+      if (actual && rulesFor(actual.id)?.[first ? 'firstNight' : 'otherNight']) add(actual, seat);
+    } else if (actual) add(actual, seat);
+    for (const x of gainedAbilities(game, seat)) {
+      const c = lookup(x);
+      if (c) add(c, seat, { via: actual?.id });
+    }
   }
   for (const f of game.fabled) {
     const c = lookup(f);
-    if (c) add(c, null, false);
+    if (c) add(c, null);
   }
 
   steps.sort((a, b) => a.order - b.order);

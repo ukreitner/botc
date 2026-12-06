@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyEffects, dawn, effects, game, hints, ids, illegal, info, resolve, seat, stepFor, toDay, toNight } from '../../test/util';
-import { closeVote, execute, nominate, update } from '../../engine/game';
-import { executionHints, nominationHints, standingHints, deathHints } from '../../engine/hints';
+import { closeVote, execute, nominate, onTheBlock, update } from '../../engine/game';
+import { executionHints, nominationHints, standingHints, deathHints, voteClosedHints } from '../../engine/hints';
 import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
 import type { Game, StepChoice } from '../../engine/types';
@@ -27,6 +27,8 @@ function vote(g: Game, nominator: string, nominee: string, voters: string[], exi
   return closeVote(g, g.nominations.at(-1)!.id, ids(g, ...voters));
 }
 
+const closed = (g: Game) => voteClosedHints(g, g.nominations.at(-1)!.id);
+
 const town: [string, string][] = [['A', 'imp'], ['B', 'empath'], ['C', 'chef'], ['D', 'poisoner'], ['E', 'monk']];
 
 describe('Traveller alignment', () => {
@@ -51,7 +53,11 @@ describe('Bureaucrat & Thief', () => {
     g = dawn(g);
     expect(texts(nominationHints(g, seat(g, 'C').id, seat(g, 'A').id))).toMatch(/B's vote counts as 3/);
     g = vote(g, 'C', 'A', ['B', 'C']);
-    expect(texts(standingHints(g))).toMatch(/A's tally should be 4, not 2/);
+    const th = closed(g);
+    expect(texts(th)).toMatch(/A's tally should be 4, not 2/);
+    g = applyEffects(g, th[0].effects!);
+    expect(g.nominations.at(-1)!.voteCount).toBe(4);
+    expect(closed(g)).toEqual([]);
     const dh = deathHints(g, seat(g, 'T').id, 'execution').find((h) => h.action === 'Remove 3 Votes');
     expect(dh?.effects).toEqual([{ type: 'removeReminder', source: 'bureaucrat', label: '3 Votes' }]);
     // expires at the next dusk
@@ -66,11 +72,14 @@ describe('Bureaucrat & Thief', () => {
       d.seats[2].reminders.push({ id: 'r2', source: 'bureaucrat', label: '3 Votes' });
     });
     g = vote(g, 'D', 'A', ['B', 'C', 'D']);
-    expect(texts(standingHints(g))).not.toMatch(/A's tally/); // −1 + 3 + 1 = 3 = raw count
+    expect(closed(g)).toEqual([]); // −1 + 3 + 1 = 3 = raw count
     g = vote(g, 'D', 'E', ['B', 'D']);
-    expect(texts(standingHints(g))).toMatch(/E's tally should be 0, not 2/);
+    const th = closed(g);
+    expect(th).toHaveLength(1); // Thief & Bureaucrat offer the same hint once
+    expect(texts(th)).toMatch(/E's tally should be 0, not 2/);
+    expect(th[0].effects).toEqual([{ type: 'setVoteCount', nominationId: g.nominations.at(-1)!.id, count: 0 }]);
     g = vote(g, 'D', 'T', ['B', 'D'], true);
-    expect(texts(standingHints(g))).not.toMatch(/T's tally/);
+    expect(closed(g)).toEqual([]);
   });
 
   it('drunk Bureaucrat places nothing', () => {
@@ -104,10 +113,14 @@ describe('Scapegoat', () => {
     let g = toDay(game(ALL, [...town, ['T', 'scapegoat']]), 1);
     g = execute(g, seat(g, 'B').id);
     const h = executionHints(g, seat(g, 'B').id).find((x) => x.action === 'Execute T instead');
-    expect(h?.effects).toContainEqual({ type: 'kill', seatId: seat(g, 'T').id, cause: 'execution', by: 'scapegoat' });
+    expect(h?.effects).toContainEqual({ type: 'execute', seatId: seat(g, 'T').id, by: 'scapegoat', insteadOf: seat(g, 'B').id });
     g = applyEffects(g, h!.effects!);
     expect(seat(g, 'B').dead).toBe(false);
     expect(seat(g, 'T').dead).toBe(true);
+    // The Scapegoat's execution replaces B's.
+    expect(makeCtx(g, 'undertaker').h.executedOn(1)?.name).toBe('T');
+    expect(g.executions.map((e) => e.seatId)).toEqual(ids(g, 'T'));
+    expect(g.deaths.map((d) => d.seatId)).toEqual(ids(g, 'T'));
     expect(executionHints(g, seat(g, 'A').id).some((x) => x.source === 'scapegoat')).toBe(false);
   });
 });
@@ -136,9 +149,13 @@ describe('Apprentice', () => {
     expect(pool).not.toContain('poisoner');
     expect(info(g, st, { characters: ['washerwoman'] })?.headline).toMatch(/Washerwoman/);
     g = resolve(g, st, { characters: ['washerwoman'] });
-    expect(seat(g, 'T').character).toBe('washerwoman');
+    // Still the Apprentice (a Traveller), with the Washerwoman ability.
+    expect(seat(g, 'T').character).toBe('apprentice');
+    expect(seat(g, 'T').isTraveller).toBe(true);
     expect(seat(g, 'T').alignment).toBe('good');
-    expect(seat(g, 'T').reminders.map((r) => r.label)).toEqual(['Is The Apprentice']);
+    const ww = stepFor(g, 'washerwoman', 'T');
+    expect(ww.via).toBe('apprentice');
+    expect(ww.wakes).toBe(true);
   });
 
   it('evil Apprentice gets Minions', () => {
@@ -169,9 +186,10 @@ describe('Judge', () => {
     const d = day(g, 'judge', 'judge:rule', 'T');
     expect(d.available()).toBe(true);
     const fx = d.resolve({ yes: true });
-    expect(fx).toContainEqual({ type: 'kill', seatId: seat(g, 'D').id, cause: 'execution', by: 'judge' });
+    expect(fx).toContainEqual({ type: 'execute', seatId: seat(g, 'D').id, by: 'judge', nominationId: g.nominations.at(-1)!.id });
     g = applyEffects(g, fx);
     expect(seat(g, 'D').dead).toBe(true);
+    expect(g.executions).toEqual([{ day: 1, seatId: seat(g, 'D').id, died: true, nominationId: g.nominations.at(-1)!.id }]);
     expect(day(g, 'judge', 'judge:rule', 'T').available()).toBe('Already used');
   });
 });
@@ -179,7 +197,9 @@ describe('Judge', () => {
 describe('Matron', () => {
   it('up to 3 swaps a day', () => {
     let g = toDay(game(ALL, [...town, ['T', 'matron']]), 1);
-    for (let i = 0; i < 3; i++) g = applyEffects(g, day(g, 'matron', 'matron:swap', 'T').resolve({ targets: ids(g, 'A', 'B') }));
+    g = applyEffects(g, day(g, 'matron', 'matron:swap', 'T').resolve({ targets: ids(g, 'A', 'C') }));
+    expect(g.seats.map((s) => s.name).slice(0, 3)).toEqual(['C', 'B', 'A']);
+    for (let i = 0; i < 2; i++) g = applyEffects(g, day(g, 'matron', 'matron:swap', 'T').resolve({ targets: ids(g, 'A', 'B') }));
     expect(day(g, 'matron', 'matron:swap', 'T').available()).toMatch(/3 swaps/);
   });
 });
@@ -189,9 +209,23 @@ describe('Voudon', () => {
     let g = toDay(game(ALL, [...town, ['F', 'mayor'], ['G', 'saint', { dead: true }], ['T', 'voudon']]), 1);
     expect(texts(nominationHints(g, seat(g, 'B').id, seat(g, 'A').id))).toMatch(/only T and dead players may vote/);
     g = vote(g, 'B', 'A', ['G', 'C']);
-    const s = texts(standingHints(g));
-    expect(s).toMatch(/C cannot vote/);
-    expect(s).toMatch(/A is about to die with 1 vote/);
+    const th = closed(g);
+    expect(texts(th)).toMatch(/A's tally should be 1, not 2 \(C cannot vote/);
+    g = applyEffects(g, th[0].effects!);
+    // No majority needed: 1 vote puts A on the block.
+    expect(onTheBlock(g, 1)?.nomination.nominee).toBe(seat(g, 'A').id);
+    // Exiles keep the normal threshold.
+    g = vote(g, 'B', 'T', ['G'], true);
+    expect(onTheBlock(g, 1)?.nomination.nominee).toBe(seat(g, 'A').id);
+  });
+});
+
+describe('Voudon (impaired)', () => {
+  it('a poisoned Voudon changes nothing: normal threshold, no tally hint', () => {
+    let g = toDay(game(ALL, [...town, ['F', 'mayor'], ['G', 'saint', { dead: true }], ['T', 'voudon', { reminders: [['nodashii', 'Poisoned']] }]]), 1);
+    g = vote(g, 'B', 'A', ['G', 'C']);
+    expect(closed(g)).toEqual([]);
+    expect(onTheBlock(g, 1)).toBeNull();
   });
 });
 
@@ -221,9 +255,20 @@ describe('Bone Collector', () => {
     g = resolve(g, st, { targets: ids(g, 'C') });
     expect(seat(g, 'C').reminders.map((r) => r.label)).toEqual(['Has Ability']);
     expect(seat(g, 'T').reminders.map((r) => r.label)).toEqual(['No Ability']);
+    // The spent marker isn't drunkenness.
+    expect(makeCtx(g, 'bonecollector', seat(g, 'T')).h.isDrunkOrPoisoned(seat(g, 'T'))).toBe(false);
     g = toNight(dawn(g), 3);
     expect(seat(g, 'C').reminders).toEqual([]);
     expect(stepFor(g, 'bonecollector').wakes).toBe('Already used');
+  });
+});
+
+describe('Bone Collector (waking)', () => {
+  it('the chosen dead player wakes at their own step tonight', () => {
+    let g = toNight(game(ALL, [['A', 'imp'], ['B', 'empath', { dead: true }], ['C', 'chef'], ['D', 'poisoner'], ['T', 'bonecollector']]), 2);
+    expect(stepFor(g, 'empath').wakes).toBe('Dead');
+    g = resolve(g, stepFor(g, 'bonecollector'), { targets: ids(g, 'B') });
+    expect(stepFor(g, 'empath').wakes).toBe(true);
   });
 });
 

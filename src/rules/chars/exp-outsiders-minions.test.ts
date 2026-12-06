@@ -3,6 +3,7 @@ import { customScript, game, ids, info, outcome, resolve, seat, stepFor, toDay, 
 import { makeCtx } from '../ctx';
 import { rulesFor } from '../registry';
 import { closeVote, execute, nominate } from '../../engine/game';
+import { dayActionsFor, standingHints, voteClosedHints } from '../../engine/hints';
 import { adjustedDistribution } from '../../engine/setup';
 import { buildNight } from '../../engine/night';
 import type { Game } from '../../engine/types';
@@ -106,12 +107,15 @@ describe('Hatter', () => {
 });
 
 describe('Heretic', () => {
-  it('inverts a pending win', () => {
+  it('inverts the generic win (modifyWin)', () => {
     const g = toDay(mk([['Ana', 'imp', { dead: true }], ['Ben', 'heretic'], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk']]), 1);
-    expect(wins(R('heretic').check!(ctxOf(g, 'heretic')))[0].winner).toBe('evil');
+    const w = wins(standingHints(g));
+    expect(w).toHaveLength(1);
+    expect(w[0].winner).toBe('evil');
   });
   it('is suppressed when poisoned; flags setup jinxes', () => {
     const g = toDay(mk([['Ana', 'imp', { dead: true }], ['Ben', 'heretic', { reminders: [['poisoner', 'Poisoned']] }], ['Cat', 'poisoner'], ['Dan', 'chef'], ['Eve', 'monk']]), 1);
+    expect(wins(standingHints(g)).map((x) => x.winner)).toEqual(['good']);
     expect(wins(R('heretic').check!(ctxOf(g, 'heretic')))).toEqual([]);
     const s = mk([['Ana', 'imp'], ['Ben', 'heretic'], ['Cat', 'spy'], ['Dan', 'chef'], ['Eve', 'monk']]);
     expect(R('heretic').check!(ctxOf(s, 'heretic'))[0].text).toMatch(/Spy/);
@@ -199,6 +203,15 @@ describe('Zealot', () => {
     const g2 = mk([['Ana', 'imp'], ['Ben', 'zealot'], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk', { dead: true }]]);
     expect(R('zealot').onNominate!(ctxOf(g2, 'zealot'), '', '')).toEqual([]);
   });
+  it('flags a closed vote the Zealot skipped', () => {
+    let g = toDay(mk([['Ana', 'imp'], ['Ben', 'zealot'], ['Cat', 'baron'], ['Dan', 'chef'], ['Eve', 'monk']]), 1);
+    g = nominate(g, seat(g, 'Dan').id, seat(g, 'Ana').id);
+    g = closeVote(g, g.nominations[0].id, ids(g, 'Dan'));
+    expect(voteClosedHints(g, g.nominations[0].id).map((h) => h.text).join()).toMatch(/Ben \(Zealot\) did not vote/);
+    g = nominate(g, seat(g, 'Dan').id, seat(g, 'Cat').id);
+    g = closeVote(g, g.nominations[1].id, ids(g, 'Ben'));
+    expect(voteClosedHints(g, g.nominations[1].id)).toEqual([]);
+  });
 });
 
 describe('Boffin', () => {
@@ -212,6 +225,20 @@ describe('Boffin', () => {
     expect(seat(g, 'Ana').reminders.map((r) => r.label)).toContain('Demon Has This Ability');
     g = toNight(g, 1);
     expect(info(g, stepFor(g, 'boffin'))!.headline).toMatch(/Slayer/);
+  });
+
+  it('the Demon runs the gained ability (night steps & day actions) while the Boffin is alive and sober', () => {
+    let g = mk([['Ana', 'imp'], ['Ben', 'boffin'], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']]);
+    g = applyEffects(g, R('boffin').setup![0].resolve(ctxOf(g, 'boffin'), { targets: [], characters: ['fortuneteller'] }));
+    g = toNight(g, 2);
+    const st = stepFor(g, 'fortuneteller', 'Ana');
+    expect(st.via).toBe('imp');
+    g = applyEffects(g, [{ type: 'reminder', seatId: seat(g, 'Ben').id, source: 'poisoner', label: 'Poisoned' }]);
+    expect(buildNight(g).some((x) => x.characterId === 'fortuneteller')).toBe(false);
+    let d = mk([['Ana', 'imp'], ['Ben', 'boffin'], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']]);
+    d = applyEffects(d, R('boffin').setup![0].resolve(ctxOf(d, 'boffin'), { targets: [], characters: ['slayer'] }));
+    d = toDay(d, 1);
+    expect(dayActionsFor(d, seat(d, 'Ana')).map((a) => a.characterId)).toEqual(['slayer']);
   });
 });
 
@@ -273,6 +300,8 @@ describe('Harpy', () => {
     g = resolve(g, st, { targets: ids(g, 'Cat', 'Dan') });
     expect(seat(g, 'Cat').reminders.map((r) => r.label)).toEqual(['Mad']);
     expect(seat(g, 'Dan').reminders.map((r) => r.label)).toEqual(['2nd']);
+    // the madness card is recorded as shown to Cat (not the Harpy)
+    expect(g.shown.some((x) => x.seatId === seat(g, 'Cat').id && x.card.kind === 'thisCharacterSelectedYou')).toBe(true);
     g = toDay(g, 1);
     const k = dayAction('harpy', 'harpy-kill');
     expect(k.available!(ctxOf(g, 'harpy'))).toBe(true);
@@ -318,6 +347,7 @@ describe('Mezepheles', () => {
   const base: SeatSpec[] = [['Ana', 'imp'], ['Ben', 'mezepheles'], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']];
   it('first good player to say the word turns evil that night', () => {
     let g = toNight(mk(base), 1);
+    expect(stepFor(g, 'mezepheles').action!.choose!.text!.prompt).toMatch(/secret word/);
     g = resolve(g, stepFor(g, 'mezepheles'), { note: 'banana' });
     expect(g.memory['mezepheles:word']).toBe('banana');
     g = toNight(g, 2);
@@ -329,6 +359,7 @@ describe('Mezepheles', () => {
     g = startNight(g);
     g = resolve(g, stepFor(g, 'mezepheles'));
     expect(seat(g, 'Cat').alignment).toBe('evil');
+    expect(g.shown.find((x) => x.seatId === seat(g, 'Cat').id)?.card.kind).toBe('youAreEvil');
     expect(seat(g, 'Ben').reminders.map((r) => r.label)).toContain('No Ability');
   });
   it('poisoned: the player stays good but the ability is used', () => {
@@ -352,6 +383,15 @@ describe('Organ Grinder', () => {
     g = resolve(g, stepFor(g, 'organgrinder'), { yes: false });
     g = toDay(g, 2);
     expect(R('organgrinder').onNominate!(ctxOf(g, 'organgrinder'), '', '')[0].text).toMatch(/eyes closed/);
+  });
+  it('after a secret vote, offers to move About To Die to the leader', () => {
+    let g = toDay(mk([['Ana', 'imp'], ['Ben', 'organgrinder'], ['Cat', 'chef'], ['Dan', 'monk'], ['Eve', 'empath']]), 1);
+    g = nominate(g, seat(g, 'Cat').id, seat(g, 'Dan').id);
+    g = closeVote(g, g.nominations[0].id, ids(g, 'Ana', 'Ben', 'Cat'));
+    const h = voteClosedHints(g, g.nominations[0].id);
+    expect(h[0].text).toMatch(/secret/);
+    g = applyEffects(g, h.find((x) => x.action)!.effects!);
+    expect(seat(g, 'Dan').reminders.map((r) => r.label)).toEqual(['About To Die']);
   });
 });
 
@@ -379,6 +419,10 @@ describe('Psychopath', () => {
 
 describe('Summoner', () => {
   const base: SeatSpec[] = [['Ana', 'chef'], ['Ben', 'summoner'], ['Cat', 'monk'], ['Dan', 'soldier'], ['Eve', 'empath'], ['Fay', 'mayor'], ['Gus', 'slayer']];
+  it('skips Demon info on night 1 (no Demon yet)', () => {
+    const g = toNight(mk(base), 1);
+    expect(buildNight(g).find((s) => s.id === 'DEMON_INFO')!.wakes).toMatch(/Summoner/);
+  });
   it('[No Demon]: the Demon becomes a Townsfolk', () => {
     const { dist } = adjustedDistribution(SCRIPT, 7, ['summoner']);
     expect(dist).toEqual({ townsfolk: 6, outsider: 0, minion: 1, demon: 0 });
@@ -427,6 +471,21 @@ describe('Vizier', () => {
     expect(act.available!(ctxOf(g, 'vizier'))).toBe(true);
     expect(act.choose!.playerFilter!(ctxOf(g, 'vizier'), seat(g, 'Cat'), [])).toMatch(/No good/);
     expect(act.choose!.playerFilter!(ctxOf(g, 'vizier'), seat(g, 'Dan'), [])).toBeNull();
+    // executing records the day's execution
+    g = applyEffects(g, act.resolve(ctxOf(g, 'vizier'), ch(ids(g, 'Dan'))));
+    expect(seat(g, 'Dan').dead).toBe(true);
+    expect(g.executions).toEqual([{ day: 1, seatId: seat(g, 'Dan').id, died: true, nominationId: g.nominations[1].id }]);
+    expect(act.available!(ctxOf(g, 'vizier'))).toMatch(/Already an execution/);
+  });
+  it('offers the immediate execution once a good player voted', () => {
+    let g = toDay(mk(base), 1);
+    g = nominate(g, seat(g, 'Ana').id, seat(g, 'Cat').id);
+    g = closeVote(g, g.nominations[0].id, ids(g, 'Ben'));
+    expect(voteClosedHints(g, g.nominations[0].id)).toEqual([]);
+    g = nominate(g, seat(g, 'Ana').id, seat(g, 'Dan').id);
+    g = closeVote(g, g.nominations[1].id, ids(g, 'Eve'));
+    const h = voteClosedHints(g, g.nominations[1].id).find((x) => x.action)!;
+    expect(h.effects).toEqual([{ type: 'execute', seatId: seat(g, 'Dan').id, by: 'vizier', nominationId: g.nominations[1].id }]);
   });
 });
 
@@ -438,6 +497,7 @@ describe('Widow', () => {
     g = resolve(g, st, { targets: ids(g, 'Cat', 'Dan') });
     expect(seat(g, 'Cat').reminders.map((r) => r.label)).toEqual(['Poisoned']);
     expect(seat(g, 'Dan').reminders.map((r) => r.label)).toEqual(['Know']);
+    expect(makeCtx(g, 'widow').h.shownTo(seat(g, 'Dan').id, 1)[0].characters).toEqual(['widow']);
     g = toNight(g, 2);
     expect(stepFor(g, 'widow').wakes).toMatch(/Already/);
     expect(seat(g, 'Cat').reminders.map((r) => r.label)).toEqual(['Poisoned']); // lasts
