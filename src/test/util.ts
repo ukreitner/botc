@@ -8,11 +8,12 @@
 // Seats are created in clockwise order. A seat spec may be
 // [name, character] or [name, character, { perceived, dead, alignment, reminders: [[source,label]] }].
 import { BUILTIN_SCRIPTS, OFFICIAL, parseScript } from '../engine/data';
-import { applyEffects, createGame, setCharacter, startDay, startNight, update, recordChoice, addReminder } from '../engine/game';
+import { applyEffects, createGame, setCharacter, startDay, startNight, update, addReminder } from '../engine/game';
 import { buildNight, type NightStep } from '../engine/night';
 import type { Alignment, Game, Script, Seat, StepChoice } from '../engine/types';
 import { makeCtx } from '../rules/ctx';
 import type { Effect, Hint, InfoResult } from '../rules/types';
+import { confirmStep, stepOutcome, type StepOutcome } from '../engine/resolve';
 
 export type SeatSpec =
   | [string, string | null]
@@ -119,16 +120,21 @@ export function illegal(g: Game, step: NightStep, targetName: string, picked: st
   return f(ctx, seat(g, targetName), picked.map((n) => seat(g, n)));
 }
 
-/** Resolve a step the way the UI does: record the choice, apply proposed effects + info effects, mark done. */
+/** Full outcome the storyteller sees for a step + choice (info, effects, hints incl. protections, Drunk/Lunatic suppression). */
+export function outcome(g: Game, step: NightStep, c: Partial<StepChoice> = {}): StepOutcome {
+  return stepOutcome(g, step, choice(c));
+}
+
+/** Resolve a step the way the UI does: record the choice, apply proposed effects (incl. info effects), mark done. */
 export function resolve(g: Game, step: NightStep, c: Partial<StepChoice> = {}): Game {
   const ch = choice(c);
-  const fx = [...effects(g, step, ch), ...(info(g, step, ch)?.effects ?? [])];
-  let x = applyEffects(g, fx);
-  x = update(x, (d) => {
-    recordChoice(d, step.id, step.characterId!, step.seatId, ch);
-    d.night?.done.push(step.id);
-  });
-  return x;
+  const o = stepOutcome(g, step, ch);
+  return confirmStep(g, step, ch, o.effects, (o.info?.cards ?? []).slice(0, 1).map((card) => ({ seatId: step.seatId ?? '', card })));
+}
+
+/** Night -> dawn -> day; applies queued deaths. */
+export function dawn(g: Game): Game {
+  return startDay(g);
 }
 
 export { startDay, startNight, applyEffects };

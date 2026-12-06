@@ -30,7 +30,7 @@
    "pukka",
    "siren",
    "kraken",
-   "ferryman",
+   "saltlanternferryman",
    "ravenkeeper",
    "pearldiver",
    "empath",
@@ -154,7 +154,7 @@
   "image": "homebrew/salt-and-lantern/navigator.png"
  },
  {
-  "id": "ferryman",
+  "id": "saltlanternferryman",
   "name": "Ferryman",
   "team": "townsfolk",
   "ability": "If you die, choose another dead player: if they are good, they are resurrected tonight.",
@@ -177,7 +177,7 @@
     "reason": "If the Wrecker's ability is working and both the dead Ferryman and the chosen other dead player are Wrecked, the Wrecker redirects a good Ferryman's night choice to the Ferryman themself. The original choice can be good or evil, but must be another dead player. This never permits a direct self-choice or a choice when nobody else is dead, and day choices are not redirected. The Ferryman is resurrected only if good and not drunk or poisoned when they died."
    }
   ],
-  "image": "homebrew/salt-and-lantern/ferryman.png"
+  "image": "homebrew/salt-and-lantern/saltlanternferryman.png"
  },
  "drunk",
  "recluse",

@@ -164,6 +164,21 @@ export interface AbilityRules {
   protects?: (ctx: RuleCtx, target: Seat, kind: 'demon' | 'night' | 'execution' | 'day', by: string) => string | null;
   /** How this character registers by default to info abilities (Spy/Recluse handled by helpers). */
   misregisters?: boolean;
+  /**
+   * Notes for the first-night Minion info / Demon info steps (Snitch, Lunatic,
+   * Marionette, Magician, Widow, Lil' Monsta, Kazali, Summoner...).
+   * ctx.seat = holder of this character.
+   */
+  evilInfo?: (ctx: RuleCtx, step: 'minionInfo' | 'demonInfo') => Hint[];
+  /**
+   * Called when a seat holding THIS character runs a night step for a
+   * character it only believes it has (Drunk-as-Empath, Lunatic-as-Imp,
+   * Marionette-as-...). The perceived character's own `resolve` effects are
+   * NOT applied in that case; return what should happen instead (e.g. the
+   * Lunatic places Chosen reminders; the real Demon learns the choice).
+   * ctx.seat = the deluded seat; ctx.characterId = this (actual) character.
+   */
+  asPerceived?: (ctx: RuleCtx, perceived: string, choice: StepChoice) => { effects: Effect[]; hints: Hint[] };
   /** Storyteller tips shown in the reference sheet and seat sheet. */
   tips?: string[];
 }

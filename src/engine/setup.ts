@@ -70,12 +70,12 @@ export function adjustedDistribution(script: Script, players: number, bag: strin
       const before = dist;
       dist = { ...dist };
       for (const [t, n] of Object.entries(delta) as [keyof Distribution, number][]) {
-        dist[t] += n;
-        // Outsiders adjust against Townsfolk; Minions against Townsfolk.
-        if (t !== 'townsfolk') dist.townsfolk -= n;
+        const next = Math.max(0, dist[t] + n);
+        const applied = next - dist[t];
+        dist[t] = next;
+        // Other teams trade places with Townsfolk (a count can't go below 0).
+        if (t !== 'townsfolk') dist.townsfolk = Math.max(0, dist.townsfolk - applied);
       }
-      dist.townsfolk = Math.max(0, dist.townsfolk);
-      dist.outsider = Math.max(0, dist.outsider);
       notes.push(`${c.name}: ${describeDelta(before, dist)}`);
     } else if (c.setup && /\[/.test(c.ability)) {
       notes.push(`${c.name}: ${c.ability.match(/\[([^\]]+)\]/)?.[1]} — adjust by hand`);
